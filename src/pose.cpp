@@ -10,6 +10,9 @@
 namespace pose {
 std::atomic<uint32_t> calls, captured, replayed;
 std::atomic<uint32_t> earlyBy{0};
+std::atomic<uintptr_t> jerkSkel{0};            // jjerk: the skeleton of the body looked at
+std::atomic<double> jerkUntil{0};             // jjerk: until when
+std::atomic<uint32_t> jerkWrites{0};          // jjerk: the writes said
 std::atomic<uint32_t> askedUpdate{0};  // lod.cpp: the asks to update a body's animation made since the count began (jrate)
 
 constexpr uint32_t kMostGroups = 56;
@@ -343,6 +346,18 @@ static std::atomic<uint32_t> kindreded{0};
 // +0x49). A copy job's own source and the pose job's own table are exact for the body's frame of the pass, and only those are
 // written through, and only to the source of a copy the pass makes out of its pose frame (the job trace, 2026-12-23).
 static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred, int unset, bool replayOnly);
+// ---- jjerk: a write of the recording into a frame of the body looked at, said with the call of the engine that poses it (the
+// place in the engine the routine was called from: the pose job, or the calls that pose a scratch copy of the skeleton to read a
+// matrix from it); the second evaluation (which does not go through the routine) says itself
+static const uint32_t kPoseCallers[4] = {0x48AB43B, 0x4DA56C8, 0x2BB4569, 0x329766};  // the pose job, 4DA5670, 2BB4390, 329710
+static thread_local uint32_t t_poseCaller;  // the place in the engine the pose routine was called from, this call
+static void jerkNote(const Slot* s, bool copy, uint32_t rva) {
+    if (nowSec() > jerkUntil.load(std::memory_order_relaxed)) return;
+    if (!copy && s->state.load(std::memory_order_relaxed) != jerkSkel.load(std::memory_order_relaxed)) return;
+    const char* by = rva == 0xFFFFFFFFu ? "the second evaluation" : rva == kPoseCallers[0] ? "the pose job" : rva == kPoseCallers[1] ? "4DA5670" : rva == kPoseCallers[2] ? "2BB4390" : rva == kPoseCallers[3] ? "329710" : "another call";
+    jerkWrites.fetch_add(1, std::memory_order_relaxed);
+    logf("jerk:   the recording written into a frame by %s at %.4f%s", by, nowSec(), copy ? " (a scratch copy of the skeleton)" : "");
+}
 std::atomic<int> earlyOn{1};        // earlyc: 1 the recording goes into the copies a pass made out of the pose frame, at the pose job (the commit: the frame's own table); 2 before the copies too, by the table of the pass before (the test); 0 off. In game, 2026-12-23: with the recording in the copies the hair and the cloth sit as they should
 std::atomic<bool> poseRest{false};   // the test prest: the pose routine's write puts the rest pose where the recording has nothing, not the "unset" marker
 std::atomic<int> earlyUnset{2};     // the test eraw: what a channel takes there where the recording has nothing for the bone (2 what the engine has: the default; 1 the rest pose; 0 the marker)
@@ -507,37 +522,47 @@ void rateStatus() {
     double now = nowSec(), since = g_rateSince.exchange(now, std::memory_order_relaxed);
     double span = since > 0 ? std::min(10.0, now - since) : 0.0;
     logf("the bodies' pose jobs in the last 2 s, and other calls of the engine's pose routine since the count began (%.1f s ago):", span);
-    logf("  %5s %7s %7s %7s %7s %7s   %s", "slot", "in 2 s", "med ms", "max ms", ">45 ms", "of late", "other calls: 4DA5670, 2BB4390, 329710");
+    logf("  %5s %7s %7s %7s %7s   %s", "slot", "in 2 s", "med ms", "max ms", "pairs", "other calls: 4DA5670, 2BB4390, 329710");
     int top = g_top.load(std::memory_order_acquire), said = 0;
-    for (int i = 0; i < top && said < 14; i++) {
+    for (int i = 0; i < top && said < 16; i++) {
         Slot& s = g_slots[i];
         uint32_t n = s.stampN.load(std::memory_order_relaxed);
         if (!n) continue;
-        uint32_t cnt[256];
-        uint32_t k = 0;
+        double ages[256];  // microseconds, newest first
+        uint32_t k = 0, pairs = 0;
         for (uint32_t j = 0; j < 256 && j < n; j++) {
             double at = s.stamps[(n - 1 - j) & 255];
             if (at < now - 2.0) break;
-            cnt[k++] = (uint32_t)((now - at) * 1000.0);
+            if (k && (ages[k - 1] - (now - at)) * 1e6 < 50.0) { pairs++; continue; }  // the job ran twice at one stroke: one pass
+            ages[k++] = now - at;
         }
         if (k < 2) continue;
-        // the intervals: between passes in order of time
         uint32_t gaps[255], g = 0;
         for (uint32_t j = 0; j + 1 < k; j++) {
-            uint32_t d = cnt[j] - cnt[j + 1];
-            if (d > 0 && d < 10000) gaps[g++] = d;
+            uint32_t d = (uint32_t)((ages[j] - ages[j + 1]) * 1000.0);
+            if (d > 0 && d < 100000) gaps[g++] = d;
         }
         std::sort(gaps, gaps + g);
-        uint32_t med = g ? gaps[g / 2] : 0, mx = g ? gaps[g - 1] : 0, over = 0;
-        for (uint32_t j = 0; j < g; j++) over += gaps[j] > 45;
+        uint32_t med = g ? gaps[g / 2] : 0, mx = g ? gaps[g - 1] : 0;
         uint32_t o[3];
         for (int q = 0; q < 3; q++) o[q] = s.sites[q + 1].exchange(0, std::memory_order_relaxed);
         s.sites[0].store(0, std::memory_order_relaxed);
         said++;
-        logf("  %5d %7u %7u %7u %7u %7.0f   %u, %u, %u%s", i, k, med, mx, over, (double)(k / 2.0), o[0], o[1], o[2], i == 0 ? "  (the first slot: the player's, as a rule)" : "");
+        logf("  %5d %7u %7u %7u %7u   %u, %u, %u%s", i, k, med, mx, pairs, o[0], o[1], o[2], i == 0 ? "  (the first slot: the player's, as a rule)" : "");
     }
     logf("  the engine asked to update the animation of the people on stage: %u times (fupdate)", askedUpdate.load());
 }
+// ---- jjerk: what the engine does with one body while it jerks. The dev command takes the seconds (three) and the person's track
+// (the stand-in nearest the camera by default); a tick a line from scene.cpp (the body's place as an entity, the place of its first
+// posed bone in the skeleton, local and object), and here a line a write of the recording, with the call that posed it.
+void jerkBegin(uintptr_t skel, double seconds) {
+    jerkSkel.store(skel, std::memory_order_relaxed);
+    jerkUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    jerkWrites.store(0, std::memory_order_relaxed);
+}
+bool jerkOn() { return nowSec() <= jerkUntil.load(std::memory_order_relaxed); }
+uint32_t jerkSaid() { return jerkWrites.load(std::memory_order_relaxed); }
+bool replaying(int slot) { return slot >= 0 && slot < kSlots && g_slots[slot].replay.load(std::memory_order_acquire); }
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
     return role >= 0 && role < 5 ? names[role] : "?";
@@ -794,7 +819,12 @@ static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, b
     if (s->replay.load(std::memory_order_acquire)) {
         if (kindred && kindreded.fetch_add(1, std::memory_order_relaxed) == 0) logf("the engine poses this body's bones once more in copies: the recording's pose goes into them too");
         AcquireSRWLockShared(&s->lock);
-        if (s->replay) { s->frameAddr.store((uintptr_t)frame, std::memory_order_relaxed); write(*s, st, frame, rec, *uses, unset); replayed++; }
+        if (s->replay) {
+            s->frameAddr.store((uintptr_t)frame, std::memory_order_relaxed);
+            write(*s, st, frame, rec, *uses, unset);
+            replayed++;
+            jerkNote(s, kindred, t_poseCaller);
+        }
         ReleaseSRWLockShared(&s->lock);
     } else if (!replayOnly && s->want.load(std::memory_order_acquire)) {  // an early write never takes a capture
         AcquireSRWLockExclusive(&s->lock);
@@ -938,7 +968,7 @@ static uintptr_t hkPoseJob2(uintptr_t job) {
                 bool kindred = false;
                 if (!s && g_cfg.poseCopies) { s = findKindred(st, frame); kindred = true; }
                 if (s && (!kindred || s->replay.load(std::memory_order_acquire))) {
-                    handleGuarded(s, st, (uint8_t*)frame, rec, kindred, poseRest.load(std::memory_order_relaxed) ? 1 : 0, false);
+                    if (handleGuarded(s, st, (uint8_t*)frame, rec, kindred, poseRest.load(std::memory_order_relaxed) ? 1 : 0, false)) jerkNote(s, true, 0xFFFFFFFFu);
                     if (kindred) {  // how much of the bodies goes through the second evaluation: said every ten seconds
                         if (job2ed.fetch_add(1, std::memory_order_relaxed) == 0) logf("the second evaluation of a pose takes the recording's pose too");
                         static std::atomic<double> at{0};
@@ -953,6 +983,8 @@ static uintptr_t hkPoseJob2(uintptr_t job) {
 }
 static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
     calls.fetch_add(1, std::memory_order_relaxed);
+    t_poseCaller = jerkUntil.load(std::memory_order_relaxed) > 0 ? (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base) : 0;
+    t_poseCaller = jerkUntil.load(std::memory_order_relaxed) > 0 ? (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base) : 0;
     if (g_top.load(std::memory_order_relaxed)) {
         Slot* s = find(st);
         if (s) {  // by which call of the engine: the pose job stamps its own passes (jrate), the other three are counted here

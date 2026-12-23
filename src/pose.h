@@ -52,6 +52,10 @@ uintptr_t bodyOf(int slot);                   // the record of the body a job of
 void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)
 void jslotsStatus();                          // the dev command "jslots"
 void rateStatus();                            // the dev command "jrate"
+void jerkBegin(uintptr_t skel, double seconds);  // the dev command "jjerk": the body looked at, and for how long
+bool jerkOn();                               // jjerk goes on
+uint32_t jerkSaid();                         // jjerk: how many writes were said
+bool replaying(int slot);                    // the slot replays now (jjerk's line)
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
 extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged

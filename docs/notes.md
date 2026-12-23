@@ -867,3 +867,24 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   often its pose job ran in the last two seconds and how even (the median and the longest interval, those over 45 ms), and how
   often another call of the engine's pose routine (4DA5670, 2BB4390, 329710) posed it since the count began; the first slot is the
   player's, as a rule. Nothing of build 71 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 71): `fupdate 1`: "at first as if smoother, light jerks left; after a few viewings strong jerks again": a body at
+  the moment of an animation, or seated in a car, is thrown half a metre up and sideways for microseconds, as a blink.** And twice in
+  the session the stretched polygons came from a passing car with people driving out from behind a building the camera already looked
+  at (noted in the task list: bodies posed the first time, before the recording?).
+- **`jrate` of that session.** The pose job runs 30 times a second for every body, the player's too: the thought that the player is
+  posed every frame and a stand-in thirty times is wrong. Two things it showed instead: (1) the pose job runs twice at one stroke
+  (every second stamp is the first one's twin); (2) **another call of the engine's pose routine, `0x4DA5670`, poses the stand-ins 35 to
+  95 times a second and the player never** (the player: `2BB4390`, the expressions, 52 times); with `fupdate` the pose job fell to 5 to 7
+  a second for the bodies near the camera and `4DA5670` rose (the ask was made 8,663 times).
+- **What `0x4DA5670` is (the image):** `0x4830690`, `0x482A800`, `0x53DD470` and its other callers copy a body's skeleton into a scratch
+  one, pose the scratch from a frame (`4DA5670(frame, scratch skeleton, table)`), rebuild its object transforms (`4DA4DB0`) and read a
+  bone's matrix out of it (`0x4830850`): the engine asking where a bone is. It draws nothing. But since build 41 the mod, finding the
+  body by the scratch skeleton's bone data (`findKindred`), wrote the recording into the frames of those too (`pose_copies`: "the copies
+  hair, lashes and cloth are worked out from"), 35 to 95 times a second into the engine's scratch work on a stand-in, and never on
+  the player: the stand-ins jerked in any quick motion, the player did not; `fupdate` made more of them, and the jerks grew.
+- **Build 72:** `pose_copies` off (the default and `config.ini`): the scratch copies are left to the engine; hair and cloth follow by
+  the commit at the pose job (builds 64 to 71 did that in game with the flag on, and the commit does not depend on it). `jjerk [seconds]
+  [track]`: three seconds, a line a tick for the stand-in nearest the camera (its entity's place, the first posed bone's place in the
+  skeleton, local and object), and a line a write of the recording into a frame of it with the call that posed it. `jrate` passes over
+  the twin stamps and says them. Nothing of build 72 seen in game yet.

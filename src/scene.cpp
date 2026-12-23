@@ -58,6 +58,7 @@ struct Actor {
     double seatedAt = 0;                 // when the game took it into the seat
     float seatSaid = -1.f;              // the key of the recording last said of as naming a vehicle far from the person
     float seatSaid2 = -1.f;             // the key last said of as one the game would not seat it for
+    bool jerk = false;                  // jjerk looks at this body
     double carrying = -100;             // vehicles: when somebody was last seated in it by the game
     int carried = 0;                    // and how often it was placed by the game's own command for that
     int brainSaid = 0;                  // how often the log told of its stopped brain
@@ -172,6 +173,28 @@ void relodVehicles() {  // the dev command "vlod": the clip's vehicles' detail m
 // was drawn with every garment over bones the engine had not posed: the stretched skin and cloth of the user's pictures, with every
 // turn of the camera that brought more of them in view. With the focus following the camera (build 67) the engine itself gives the
 // bodies near the camera their best detail; the far ones are let to its own (lodnear), as any far person of the street is.
+// The dev command "jjerk": the body looked at while it jerks — the stand-in nearest the camera, or that track's
+bool jerkLook(double seconds, int track) {
+    float best = 1e9f;
+    V3 cam = cameraPos();
+    Actor* chosen = nullptr;
+    for (auto& a : g_actors) {
+        a.jerk = false;
+        if (!a.ptr || a.pool != Pool::Ped) continue;
+        const Track& tr = g_clip->tracks[a.track];
+        if (track < 0 ? tr.player : a.track != track) continue;
+        V3 at;
+        Quat q;
+        transformOf(a.ptr, at, q);
+        float d = length(at - cam);
+        if (d < best) { best = d; chosen = &a; }
+    }
+    if (!chosen) return false;
+    chosen->jerk = true;
+    pose::jerkBegin(skeletonOf(chosen->ptr), seconds);
+    return true;
+}
+
 static void holdLod(Actor& a) {
     static double saidAt = 0;
     static int again = 0;
@@ -1160,6 +1183,29 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         double t0 = nowSec();
         if (a.pool == Pool::Ped && (g_cfg.actorLodHold || g_cfg.keepVisible)) holdLod(a);
+        bool jerk = a.jerk && pose::jerkOn();  // jjerk: the body looked at, a line a tick
+        if (jerk) {
+            V3 at;
+            Quat toward;
+            uintptr_t sk = skeletonOf(a.ptr);
+            transformOf(a.ptr, at, toward);
+            float rootLocal[3] = {0, 0, 0}, rootObject[3] = {0, 0, 0};
+            int entry = -1;
+            {  // the first posed bone's entry: its place in the local matrices and in the object ones (every read guarded by itself)
+                uintptr_t arr = 0;
+                uint32_t posed = 0;
+                int16_t slot = -1;
+                if (sk && game::safeRead((const void*)sk, &arr, 8) && game::safeRead((const void*)(sk + 0x1D8), &posed, 4) && arr && posed && posed < 8192
+                    && game::safeRead((const void*)(arr + (uintptr_t)posed * 0x60 + 0x30), &slot, 2) && slot >= 0 && (uint32_t)slot < posed) {
+                    entry = slot;
+                    game::safeRead((const void*)(arr + (uintptr_t)slot * 0x30 + 0x10), rootLocal, 12);
+                    game::safeRead((const void*)(arr + (uintptr_t)posed * 0x30 + 0x30 + (uintptr_t)slot * 0x30 + 0x10), rootObject, 12);
+                }
+            }
+            logf("jerk: tick %.4f: the entity at %.3f %.3f %.3f (the recording has it at %.3f %.3f %.3f); the root bone (entry %d) local %.3f %.3f %.3f, object %.3f %.3f %.3f; seated %d, replays %d, the pose slot %d",
+                 nowSec(), (double)at.x, (double)at.y, (double)at.z, (double)p.x, (double)p.y, (double)p.z, entry, (double)rootLocal[0], (double)rootLocal[1], (double)rootLocal[2],
+                 (double)rootObject[0], (double)rootObject[1], (double)rootObject[2], a.seated ? 1 : 0, a.pose >= 0 && pose::replaying(a.pose) ? 1 : 0, a.pose);
+        }
         if (a.pool == Pool::Ped && g_cfg.forceUpdate && !tr.player) { float d = length(p - cam.pos); if (d < 40.f) near_.emplace_back(d, a.ptr); }
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
@@ -1193,6 +1239,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             }
         }
         if (g_cfg.actorPlace) setTransform(a.ptr, p, q, settle || g_cfg.actorWarp || length(p - a.last) > 5.f);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
+        if (jerk) logf("jerk:   placed by the mod at %.4f%s", nowSec(), (settle || g_cfg.actorWarp || length(p - a.last) > 5.f) ? " (a warp)" : "");
         if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
             float dt = (float)std::max(0.001, nowSec() - a.lastAt);
             V3 v = (p - a.last) * (1.f / dt);

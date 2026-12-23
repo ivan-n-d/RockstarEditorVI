@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 71";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 72";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -85,7 +85,9 @@ struct Config {
     bool forceAnim = false;      // off: FORCE_PED_AI_AND_ANIMATION_UPDATE hung the game with people in the street (read as off whatever config.ini says)
     bool explosions = true;       // explosions are recorded (from the engine's own adding of them) and made again on playback
     int grenadeAs = 1;            // a grenade's explosion (kind 0) has no look of its own when made by ADD_EXPLOSION: it is made as this kind instead (1 looked the part in game); 0: as it is
-    bool poseCopies = true;         // the recording's pose goes into the engine's other evaluations of the same bones too (the copies hair, lashes and cloth are worked out from); 0: only the body's own skeleton
+    bool poseCopies = false;        // off since build 72 (2026-12-24): the engine poses scratch copies of a stand-in's skeleton 35 to 95 times a second to read a
+                                    // bone's matrix from them (4DA5670 and its kin; the player has none of it), and the recording written into the frames of
+                                    // those made the stand-ins jerk in any quick motion; hair and cloth follow by the commit at the pose job now
     float traceSeconds = 3;        // the dev command "ptrace": how long
     bool keepVisible = true;        // the people recorded and the people on stage are stamped "seen this frame" every tick, as Redemption Editor's "animate as if visible": the engine keeps their garments on their skeleton and animates them every frame
     bool actorNoIdle = true;         // the people of a clip play no animation of their own (SET_PED_CAN_PLAY_AMBIENT_ANIMS and ..._BASE_ANIMS off): their own idle was what the cloth and the hair followed, "another body", while the mod posed the skeleton

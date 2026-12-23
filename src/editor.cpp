@@ -260,6 +260,13 @@ static void command(const std::string& line) {
     }
     else if (c == "jslots") pose::jslotsStatus();
     else if (c == "jrate") pose::rateStatus();
+    else if (c == "jjerk") {
+        double seconds = 3;
+        int track = -1;
+        i >> seconds >> track;
+        seconds = seconds > 0 && seconds < 20 ? seconds : 3;
+        logf("jjerk: %s", scene::jerkLook(seconds, track) ? "the body looked at from this tick: a tick a line, and a line a write of the recording into its frames" : "no such body on stage");
+    }
     else if (c == "lodnear") { int on = 1; i >> on; g_cfg.lodNearOnly = on != 0; logf("a body the engine poses at detail 2 or 3 is let to the engine's own detail: %d", on != 0); }
     else if (c == "ffocus") { int on = 1; i >> on; g_cfg.followFocus = on != 0; logf("the engine's focus follows the camera of the editor: %d", on != 0); }
     else if (c == "animlod") { int on = 0; i >> on; lod::animLodOn = on != 0; logf("the detail of the animation object of a body on stage held at 0: taken out (with it at 0 the engine ran a job for bodies held that went down, build 65): nothing is done"); }
