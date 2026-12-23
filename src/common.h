@@ -46,6 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
+constexpr const char* kBuild = "1.0 + diagnostics 65";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -68,10 +69,59 @@ struct Config {
     std::string ffmpeg;    // empty: looked for
     std::string videoDir;  // empty: <mods>\RockstarEditor\Videos
     bool devCommands = false;  // reads commands from dev.txt (testing)
+    bool console = true;       // the developer's console: a socket (127.0.0.1, console_port) for the developer's tools (research.cpp)
+    int consolePort = 47213;
+    bool diagnostics = true;   // the log tells what was recorded, played and left out
+    bool parkedThrottle = true;  // a vehicle that stands still is asked for its pose twice a second only (off: at the pose rate, for doors)
+    bool doors = false;          // vehicles' doors are recorded and opened again on playback (see the dev command "doors" first)
+    bool weapons = false;        // what people hold is recorded and put into their stand-ins' hands on playback (experimental)
+    bool garmentBind = true;     // on playback a bone the recording has no counterpart for is posed as the model rests, not by the game's own animation (which stretches clothes and hair)
+    bool frozenWorld = false;    // an experiment: while a clip plays the world creeps (its time at a thousandth), as in the idle editor; the actors are placed and posed by the recording anyway
+    bool actorFreeze = true;      // experiments for what the game simulates on an actor (hair, cloth), which breaks on a held one: frozen as always
+    bool actorCollision = false;  // ... without collision as always; on: the game's physics goes with it
+    bool actorWarp = false;       // ... and each frame's placing is a teleport in the engine's eyes
+    bool actorVelocity = false;    // ... and its velocity is told to the physics each frame, as much as its way from the frame before (with actor_freeze 0)
+    float pausedSpeed = 1.f;     // the world's time while a clip is on stage and paused: whole, so that what the game simulates on the actors (hair, cloth) goes on and settles; a thousandth before
+    bool forceAnim = false;      // off: FORCE_PED_AI_AND_ANIMATION_UPDATE hung the game with people in the street (read as off whatever config.ini says)
+    bool explosions = true;       // explosions are recorded (from the engine's own adding of them) and made again on playback
+    int grenadeAs = 1;            // a grenade's explosion (kind 0) has no look of its own when made by ADD_EXPLOSION: it is made as this kind instead (1 looked the part in game); 0: as it is
+    bool poseCopies = true;         // the recording's pose goes into the engine's other evaluations of the same bones too (the copies hair, lashes and cloth are worked out from); 0: only the body's own skeleton
+    float traceSeconds = 3;        // the dev command "ptrace": how long
+    bool keepVisible = true;        // the people recorded and the people on stage are stamped "seen this frame" every tick, as Redemption Editor's "animate as if visible": the engine keeps their garments on their skeleton and animates them every frame
+    bool actorNoIdle = true;         // the people of a clip play no animation of their own (SET_PED_CAN_PLAY_AMBIENT_ANIMS and ..._BASE_ANIMS off): their own idle was what the cloth and the hair followed, "another body", while the mod posed the skeleton
+    float lift = 0;                 // the dev command "lift": the recorded pose of every person raised by so many metres (the root bone): the test of which buffers carry the pose the mod writes
+    bool actorInert = true;          // the brains of the people on stage are stopped: their tasks cleared as they are taken, and at once when one of them begins to walk, run, shoot or fight (a woman the player had beaten in the clip shot at him in the editor, 2026-12-23)
+    bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
+    bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)
+    bool actorTasks = false;        // ... and their tasks are not cleared and their events not blocked (as there)
+    bool actorInvincible = true;    // ... and they are invincible
+    bool sweepAll = true;          // the sweep takes every vehicle and person of the street within its reach, whatever kind of population they name (only the clip's, the player's and what he sits in stay)
+    bool mark = false;             // the dev command "mark": the bones of every garment turned one way on playback
+    bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording
+    bool liveTime = true;          // the world's time goes on while the editor is open, on pause too: the living world is kept out by the sweep instead (as Redemption Editor keeps it: removed, new spawns denied). 0: time creeps at a thousandth, and hair and cloth, which are worked out from the game's time, stay where they were while the bodies go by the recording (seen in game, 2026-12-23)
+    float vehicleLod = 0;          // an experiment: SET_VEHICLE_LOD_MULTIPLIER on the clip's vehicles (their people in the seats drawn from farther?); 0: the game's own
+    bool clearWorld = true;       // when a clip is put on stage, the ambient people of its area are deleted and its ambient vehicles asked away (the player's and missions' kept)
+    bool nativeSeat = true;        // a person the recording has in a vehicle is put into that seat of the clip's vehicle, and the game animates it there (hair and cloth with it)
+    bool adoptPeople = true;      // a person recorded that is still there, alive and as it was, plays itself; off: one is made for it, dressed as it was
+    bool adoptObjects = true;      // a loose thing recorded that is still there plays itself (moved as the recording has it, put back after); off: one is made for it
+    bool adoptVehicles = false;   // the same for vehicles: off, for a vehicle carries what it got since (a broken window seen in game), and one made for it gets the recorded look
+    bool outfits = true;         // what a person wore is kept by the game when it is recorded, and put on a stand-in made for it on playback (the dev command "outfit" tries it on one)
+    bool clearBlood = true;      // one recorded that plays itself again has the blood and dirt it got since taken off it
+    bool particles = true;       // particle effects that start near the camera are recorded (from the engine's own starting of them) and started again on playback
+    bool particleTurn = true;    // the recorded turn is given to the start natives as angles (pitch, roll, yaw), applied yaw about Z, then pitch about X, then roll about Y: the engine's own order, as its function 0x1180580 was asked on 2026-12-23 (eight turns, all matching)
+    bool actorLodHold = true;    // the people of the clip are kept at their best detail: the engine's animation LOD held at 0, that faces, hair and cloth are worked out every frame (lod.cpp)
+    bool lodSkeleton = false;     // ... and the engine's own "LOD to the skeleton" is called too: off, it rebuilt skeletons against the animation jobs
+    bool forceUpdate = false;        // the animation of the people on stage is asked to be updated every tick (as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it): a held body was evaluated ten times a second, not every frame
+    bool lodAfter = true;          // ... and where the engine hands its own LOD to the body's skeleton, on the engine's thread, the LOD is made 0: the engine puts its own back after every tick (a person 40 m off: LOD 3)
+    int actorCategory = 7;     // the categories the expressions of a body on stage are let by (07 as a body near the viewer; the test acat 0: none)
+    bool lodHook = false;        // ... and the engine's LOD getter answers 0 for them too: all that asks the LOD, not the job of the expressions only
+    bool recordLodHold = false;   // recording too: the people recorded are kept at their best detail, that the poses taken are the full ones
+    int actorLod = 0;            // an experiment: how far the actors are drawn in full detail by SET_ENTITY_LOD_DIST (faces, weapons in hands); 0: the game's own
 };
 extern Config g_cfg;
 void loadConfig();
 void saveConfig();
+void configWatch(bool busy);  // called now and then: takes a change of config.ini while the game runs, unless busy (a recording runs)
 
 extern HMODULE g_self;
 // One lock for the editor's state: taken by the game tick and by the UI (present) thread, never across a wait.

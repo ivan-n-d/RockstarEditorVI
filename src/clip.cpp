@@ -78,8 +78,8 @@ CamPose Clip::gameCam(float t) const {
     return c;
 }
 size_t Clip::bytes() const {
-    size_t n = cam.size() * sizeof(CamKey);
-    for (auto& t : tracks) n += t.x.size() * sizeof(XKey) + t.pose.bytes();
+    size_t n = cam.size() * sizeof(CamKey) + bangs.size() * sizeof(Bang) + fxs.size() * sizeof(FxKey);
+    for (auto& t : tracks) n += t.x.size() * sizeof(XKey) + t.pose.bytes() + t.door.size() * sizeof(DoorKey) + t.hand.size() * sizeof(HandKey);
     return n;
 }
 
@@ -141,7 +141,13 @@ void steadyTimes(Clip& c) {
     for (auto& t : c.tracks) {
         for (auto& k : t.x) fix(k.t);
         for (auto& k : t.lights) fix(k.t);
+        for (auto& k : t.door) fix(k.t);
+        for (auto& k : t.hand) fix(k.t);
         for (auto& k : t.pose.times) fix(k);
+    }
+    for (auto& f : c.fxs) {  // the effects too: their times were read by the same clock
+        fix(f.t);
+        if (f.end >= 0) fix(f.end);
     }
     fix(c.duration);
     logf("clip \"%s\": times made even from %zu moving vehicles, by up to %.0f ms", c.name.c_str(), runs.size(), most * 1000);
@@ -191,7 +197,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 3;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times
+constexpr uint32_t kMagic = 0x43365652, kVersion = 9;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -218,6 +224,31 @@ uint32_t Track::lightsAt(float t) const {
     for (auto& k : lights) { if (k.t > t) break; r = k.on; }
     return r;
 }
+const StateKey* Track::stateAt(float t) const {
+    if (states.empty()) return nullptr;
+    size_t b = upper(states, t);
+    return &states[b ? b - 1 : 0];
+}
+const DoorKey* Track::doorsAt(float t) const {
+    if (door.empty()) return nullptr;
+    size_t b = upper(door, t);
+    return &door[b ? b - 1 : 0];
+}
+float Track::doorEnd(size_t k, int door_) const {  // the last sample in which it still moves (they are 0.08 s apart while it does)
+    float r = door[k].ratio[door_];
+    for (size_t j = k; j + 1 < door.size() && door[j + 1].t - door[j].t < 0.3f && std::abs(door[j + 1].ratio[door_] - r) > 0.01f; j++) r = door[j + 1].ratio[door_];
+    return r;
+}
+const HandKey* Track::handAt(float t) const {
+    if (hand.empty()) return nullptr;
+    size_t b = upper(hand, t);
+    return &hand[b ? b - 1 : 0];
+}
+DoorAsk doorAsk(float want, float asked, bool wasAsked) {
+    bool shut = want < 0.02f, wasShut = asked < 0.02f;
+    if (wasAsked && shut == wasShut && std::abs(want - asked) <= 0.2f) return kDoorNothing;
+    return shut ? (wasAsked ? kDoorShut : kDoorNothing) : kDoorMove;  // one shut from the start needs no word
+}
 bool saveClip(Clip& c) {
     auto tmp = clipPath(c.id, L".tmp"), dst = clipPath(c.id, L".rec");
     {
@@ -231,10 +262,18 @@ bool saveClip(Clip& c) {
         for (auto& t : c.tracks) {
             o.v(t.type); o.v(t.player); o.v(t.model); o.v(t.ptr); o.v(t.slot);
             o.a(t.x);
-            o.a(t.look.parts); o.v(t.look.kit); o.v(t.look.preset); o.v(t.look.plate); o.a(t.lights);
-            o.a(t.pose.layout.groups); o.v(t.pose.layout.bones);
-            o.a(t.pose.ref); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
+            o.a(t.look.parts); o.v(t.look.kit); o.v(t.look.preset); o.v(t.look.plate); o.a(t.lights); o.a(t.door); o.a(t.hand);  // (t.outfit is a number of this run of the game: never written)
+            o.v<uint32_t>((uint32_t)t.states.size());  // people's doings, field by field, that no padding goes into the file
+            for (const auto& s : t.states) { o.v(s.t); o.v(s.state); o.v(s.seat); o.v(s.speed); o.v(s.vehicle); }
+            o.v<uint32_t>((uint32_t)t.pose.layouts.size());
+            for (size_t k = 0; k < t.pose.layouts.size(); k++) { o.a(t.pose.layouts[k].groups); o.v(t.pose.layouts[k].bones); o.a(t.pose.layouts[k].ids); o.a(t.pose.refs[k]); }
+            o.a(t.pose.seg); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
         }
+        o.v<uint32_t>((uint32_t)c.bangs.size());  // one after the other, that no padding of the struct goes into the file
+        for (const auto& b : c.bangs) { o.v(b.t); o.v(b.p); o.v(b.type); o.v(b.radius); o.v(b.reach); o.v(b.a); o.v(b.b); }
+        for (const auto& t : c.tracks) o.v(t.wrecked == -2.f ? -1.f : t.wrecked);  // one for each track, in their order
+        o.v<uint32_t>((uint32_t)c.fxs.size());  // the particle effects, field by field as the explosions are
+        for (const auto& f : c.fxs) { o.v(f.t); o.v(f.p); o.v(f.m); o.v(f.asset); o.v(f.effect); o.v(f.cls); o.v(f.scale); o.v(f.seed); o.v(f.end); o.v(f.axis); o.v(f.attached); o.v(f.entity); }
         o.f.flush();
         if (!o.f) { logf("writing the clip failed (disk full?)"); o.f.close(); std::error_code ec; std::filesystem::remove(tmp, ec); return false; }
     }
@@ -277,19 +316,89 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         i.v(t.type); i.v(t.player); i.v(t.model); i.v(t.ptr); i.v(t.slot);
         i.a(t.x);
         if (c->version >= 2) { i.a(t.look.parts); i.v(t.look.kit); i.v(t.look.preset); i.v(t.look.plate); i.a(t.lights); }
-        i.a(t.pose.layout.groups); i.v(t.pose.layout.bones);
-        i.a(t.pose.ref); i.a(t.pose.times); i.a(t.pose.offsets); i.a(t.pose.data);
+        if (c->version >= 4) { i.a(t.door); i.a(t.hand); for (auto& d : t.door) if (d.n > 8) d.n = 0; }
+        if (c->version >= 8) {
+            uint32_t states = 0;
+            i.v(states);
+            if (!i.f || states > 4096) return nullptr;
+            t.states.resize(states);
+            for (auto& s : t.states) {
+                i.v(s.t); i.v(s.state); i.v(s.seat); i.v(s.speed); i.v(s.vehicle);
+                if (!i.f) return nullptr;
+                if (!std::isfinite(s.t) || s.t < 0 || s.t > c->duration + 1 || s.state > kDead || !std::isfinite(s.speed) || s.vehicle >= (int32_t)c->tracks.size()) { t.states.clear(); break; }
+            }
+        }
+        if (c->version >= 4) {
+            uint32_t layouts = 0;
+            i.v(layouts);
+            if (!i.f || layouts > pose::Track::kMostLayouts) return nullptr;  // none: a person without a skeleton the mod can find, or a thing that left at once
+            t.pose.layouts.resize(layouts);
+            t.pose.refs.resize(layouts);
+            for (uint32_t k = 0; k < layouts; k++) {
+                i.a(t.pose.layouts[k].groups); i.v(t.pose.layouts[k].bones);
+                if (c->version >= 5) i.a(t.pose.layouts[k].ids);
+                i.a(t.pose.refs[k]);
+            }
+            i.a(t.pose.seg);
+        } else {  // one layout for the whole track
+            t.pose.layouts.resize(1);
+            t.pose.refs.resize(1);
+            i.a(t.pose.layouts[0].groups); i.v(t.pose.layouts[0].bones);
+            i.a(t.pose.refs[0]);
+        }
+        i.a(t.pose.times); i.a(t.pose.offsets); i.a(t.pose.data);
         if (!i.f) { logf("clip %s is cut short", id.c_str()); return nullptr; }
         // a damaged file must not read outside its data
         auto& p = t.pose;
-        uint64_t sum = 0;
-        for (auto g : p.layout.groups) sum += g;
-        bool ok = p.ref.size() == p.layout.bones && sum == p.layout.bones && p.times.size() == p.offsets.size();
-        for (auto o : p.offsets) ok &= o + 2 * ((p.layout.bones + 7) / 8) <= p.data.size();
+        bool ok = p.layouts.size() == p.refs.size();
+        uint32_t most = 0;
+        for (size_t k = 0; ok && k < p.layouts.size(); k++) {
+            uint64_t sum = 0;
+            for (auto g : p.layouts[k].groups) sum += g;
+            ok = p.refs[k].size() == p.layouts[k].bones && sum == p.layouts[k].bones && (p.layouts[k].ids.empty() || p.layouts[k].ids.size() == p.layouts[k].groups.size());
+            most = std::max(most, p.layouts[k].bones);
+        }
+        ok &= most > 0 && p.times.size() == p.offsets.size() && (c->version < 4 || p.seg.size() == p.times.size());
+        for (auto s : p.seg) ok &= s < p.layouts.size();
+        for (auto o : p.offsets) ok &= o + 2 * ((most + 7) / 8) <= p.data.size();
         if (!ok) p = {};
+    }
+    if (c->version >= 6) {
+        uint32_t bangs = 0;
+        i.v(bangs);
+        if (!i.f || bangs > 4096) return nullptr;
+        c->bangs.resize(bangs);
+        for (auto& b : c->bangs) {
+            i.v(b.t); i.v(b.p); i.v(b.type); i.v(b.radius); i.v(b.reach); i.v(b.a); i.v(b.b);
+            if (!i.f) return nullptr;
+            if (!finite3(b.p) || b.t < 0 || b.t > c->duration + 1 || !std::isfinite(b.radius) || !std::isfinite(b.reach)) { c->bangs.clear(); break; }
+        }
+    }
+    if (c->version >= 7)
+        for (auto& t : c->tracks) {
+            i.v(t.wrecked);
+            if (!i.f) return nullptr;
+            if (!(t.wrecked >= -1.f && t.wrecked <= c->duration + 1.f)) t.wrecked = -1.f;
+        }
+    if (c->version >= 9) {
+        uint32_t fxs = 0;
+        i.v(fxs);
+        if (!i.f || fxs > 8192) return nullptr;
+        c->fxs.resize(fxs);
+        for (auto& f : c->fxs) {
+            i.v(f.t); i.v(f.p); i.v(f.m); i.v(f.asset); i.v(f.effect); i.v(f.cls); i.v(f.scale); i.v(f.seed); i.v(f.end); i.v(f.axis); i.v(f.attached); i.v(f.entity);
+            if (!i.f) return nullptr;
+            bool ok = finite3(f.p) && f.t >= 0 && f.t <= c->duration + 1 && f.effect && std::isfinite(f.scale) && std::isfinite(f.end) && f.entity < (int32_t)c->tracks.size();
+            for (float v : f.m) ok &= std::isfinite(v);
+            if (!ok) { c->fxs.clear(); break; }  // a damaged file: none, rather than some at a wrong place
+            if (!(f.end >= -1.f && f.end <= c->duration + 1.f)) f.end = -1.f;
+        }
+        std::sort(c->fxs.begin(), c->fxs.end(), [](const FxKey& a, const FxKey& b) { return a.t < b.t; });
     }
     if (c->version < 3) steadyTimes(*c);
     extendTracks(*c);
+    c->objects = 0;
+    for (const auto& t : c->tracks) c->objects += t.type == 2;
     return c;
 }
 std::vector<ClipInfo> listClips() {

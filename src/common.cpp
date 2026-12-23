@@ -50,7 +50,15 @@ std::filesystem::path videosDir() {
 
 void logf(const char* fmt, ...) {
     static std::mutex m;
-    static FILE* f = _wfsopen((dataDir() / L"RockstarEditor.log").c_str(), L"w", _SH_DENYWR);
+    static FILE* f = [] {  // the log of the run before is kept as RockstarEditor.prev.log: a run that ends in a crash keeps its last lines
+        std::error_code ec;
+        auto p = dataDir() / L"RockstarEditor.log";
+        if (std::filesystem::file_size(p, ec) > 0 && ec.value() == 0) {
+            std::filesystem::remove(dataDir() / L"RockstarEditor.prev.log", ec);
+            std::filesystem::rename(p, dataDir() / L"RockstarEditor.prev.log", ec);
+        }
+        return _wfsopen(p.c_str(), L"w", _SH_DENYWR);
+    }();
     char line[2048];
     va_list a;
     va_start(a, fmt);
@@ -84,11 +92,55 @@ template <class F> static void fields(F f) {
     f("recording", "max_seconds", g_cfg.maxSeconds);
     f("recording", "max_memory_mb", g_cfg.maxMemoryMB);
     f("recording", "audio", g_cfg.recordAudio);
+    f("recording", "parked_throttle", g_cfg.parkedThrottle);
+    f("recording", "record_lod_hold", g_cfg.recordLodHold);
+    f("recording", "doors", g_cfg.doors);
+    f("recording", "weapons", g_cfg.weapons);
+    f("recording", "force_anim", g_cfg.forceAnim);
+    f("recording", "outfits", g_cfg.outfits);
+    f("recording", "explosions", g_cfg.explosions);
+    f("recording", "grenade_as", g_cfg.grenadeAs);
+    f("playback", "clear_world", g_cfg.clearWorld);
+    f("playback", "native_seat", g_cfg.nativeSeat);
+    f("playback", "adopt_people", g_cfg.adoptPeople);
+    f("playback", "adopt_vehicles", g_cfg.adoptVehicles);
+    f("playback", "adopt_objects", g_cfg.adoptObjects);
+    f("recording", "clear_blood", g_cfg.clearBlood);
+    f("recording", "particles", g_cfg.particles);
+    f("playback", "particle_turn", g_cfg.particleTurn);
+    f("playback", "actor_lod", g_cfg.actorLod);
+    f("playback", "garment_bind", g_cfg.garmentBind);
+    f("playback", "frozen_world", g_cfg.frozenWorld);
+    f("playback", "live_time", g_cfg.liveTime);
+    f("playback", "sweep_all", g_cfg.sweepAll);
+    f("playback", "pose_copies", g_cfg.poseCopies);
+    f("playback", "keep_default", g_cfg.keepDefault);
+    f("playback", "actor_ragdoll", g_cfg.actorRagdoll);
+    f("playback", "actor_place", g_cfg.actorPlace);
+    f("playback", "actor_inert", g_cfg.actorInert);
+    f("playback", "actor_no_idle", g_cfg.actorNoIdle);
+    f("playback", "actor_tasks", g_cfg.actorTasks);
+    f("playback", "actor_invincible", g_cfg.actorInvincible);
+    f("playback", "visible_hold", g_cfg.keepVisible);
+    f("playback", "vehicle_lod", g_cfg.vehicleLod);
+    f("playback", "paused_speed", g_cfg.pausedSpeed);
+    f("playback", "actor_freeze", g_cfg.actorFreeze);
+    f("playback", "actor_collision", g_cfg.actorCollision);
+    f("playback", "actor_warp", g_cfg.actorWarp);
+    f("playback", "actor_velocity", g_cfg.actorVelocity);
+    f("playback", "actor_lod_hold", g_cfg.actorLodHold);
+    f("playback", "lod_hook", g_cfg.lodHook);
+    f("playback", "lod_after", g_cfg.lodAfter);
+    f("playback", "force_update", g_cfg.forceUpdate);
+    f("playback", "lod_skeleton", g_cfg.lodSkeleton);
     f("camera", "speed", g_cfg.camSpeed);
     f("camera", "sensitivity", g_cfg.camSens);
     f("export", "ffmpeg", g_cfg.ffmpeg);
     f("export", "video_folder", g_cfg.videoDir);
     f("dev", "commands", g_cfg.devCommands);
+    f("dev", "diagnostics", g_cfg.diagnostics);
+    f("dev", "console", g_cfg.console);
+    f("dev", "console_port", g_cfg.consolePort);
 }
 static bool readIni(const char* s, const char* k, std::string& out) {
     wchar_t b[1024];
@@ -112,7 +164,16 @@ struct Wr {
     void operator()(const char* s, const char* k, bool& v) { put(s, k, v ? "1" : "0"); }
     void operator()(const char* s, const char* k, std::string& v) { put(s, k, v); }
 };
-void saveConfig() { fields(Wr{}); }
+static std::filesystem::file_time_type written() {  // when config.ini was last written
+    std::error_code ec;
+    auto t = std::filesystem::last_write_time(iniPath(), ec);
+    return ec ? std::filesystem::file_time_type{} : t;
+}
+static std::filesystem::file_time_type g_written;
+void saveConfig() {
+    fields(Wr{});
+    g_written = written();  // what the mod wrote is nothing to read again
+}
 void loadConfig() {
     fields(Rd{});
     g_cfg.poseRate = std::clamp(g_cfg.poseRate, 5.f, 120.f);
@@ -120,7 +181,22 @@ void loadConfig() {
     g_cfg.maxVehicles = std::clamp(g_cfg.maxVehicles, 1, 150);
     g_cfg.maxSeconds = std::clamp(g_cfg.maxSeconds, 5, 1800);
     g_cfg.radius = std::clamp(g_cfg.radius, 10.f, 1000.f);
+    if (g_cfg.forceAnim) logf("force_anim is off in this build: the native it asked made the game hang and go down (2026-12-22)");
+    g_cfg.forceAnim = false;  // whatever the file says: it is written back as off
     saveConfig();
+}
+// What was changed in config.ini since the mod last wrote or read it goes for from now on (checked twice a second); not
+// while a recording runs (BUSY), where a rate or a radius would change underfoot: then afterwards.
+void configWatch(bool busy) {
+    static double next;
+    double now = nowSec();
+    if (now < next) return;
+    next = now + 0.5;
+    auto t = written();
+    if (t == std::filesystem::file_time_type{} || t == g_written) return;
+    if (busy) return;
+    loadConfig();
+    logf("config.ini read again");
 }
 
 // ---- maths ------------------------------------------------------------------------------------------------

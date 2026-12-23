@@ -61,16 +61,79 @@ int main() {
     };
     same(t.pose);
     printf("pose: %.0f bytes each of %d bones\n", t.pose.data.size() / 60.0, 137);
+    // a body that changes its layout half way (a hat knocked off): both halves are kept, each in its own layout
+    pose::Track two;
+    Track hatless;
+    {
+        pose::Frame hat = src.front(), bare = src.front();
+        bare.layout.groups = {100, 30};
+        bare.layout.bones = 130;
+        bare.bones.resize(130);
+        bare.layout.ids = {5555, 6666};  // what the recording knows its garments by
+        if (hat.layout.ids.size() != hat.layout.groups.size()) hat.layout.ids.assign(hat.layout.groups.size(), 0);
+        for (size_t k = 0; k < hat.layout.ids.size(); k++) hat.layout.ids[k] = 1000 + 11 * k;
+        for (int i = 0; i < 60; i++) {
+            pose::Frame& f = i >= 30 ? bare : hat;
+            for (int k = 0; k < 40; k++) f.bones[k].q = normalize(mul(f.bones[k].q, quatFromEuler(V3{rnd(), rnd(), rnd()} * 0.05f)));
+            two.add(i / 30.f, f);
+        }
+        std::vector<pose::Bone> o;
+        pose::Layout lay;
+        CHECK(two.layouts.size() == 2 && two.misses == 0);
+        CHECK(two.sample(0.5f, o, &lay) && o.size() == 137 && lay.groups == hat.layout.groups);
+        CHECK(two.sample(1.5f, o, &lay) && o.size() == 130 && lay.groups == bare.layout.groups);
+        CHECK(two.sample(0.99f, o, &lay) && o.size() == 137);  // the last key of the first layout holds until the next
+        hatless.type = 0;
+        hatless.x = t.x;
+        hatless.pose = two;
+    }
     t.look.parts = {3, 7, 0xF2345678};
     t.look.kit = 5;
+    t.outfit = 777;  // set as a recording would: the file must not keep it
     memcpy(t.look.plate, "SHEEP 17", 8);
     t.lights = {{0.5f, 1}, {2, 3}, {3, 0}};
+    t.door = {{0.5f, 8, {}, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}, {2.f, 8, {}, {0.3f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}, {2.08f, 8, {}, {0.6f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}},
+              {2.16f, 8, {}, {1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}, {3.f, 8, {}, {1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}};
     c.tracks.push_back(t);
+    c.tracks.push_back(hatless);
+    Track mute;  // a person the mod found no skeleton of: places, and no pose at all (the file must open with one such in it)
+    mute.x = t.x;
+    c.tracks.push_back(mute);
+    c.bangs = {{0.5f, {1, 2, 3}, 7, 5.f, 1.f, 1, 0}, {3.f, {-1, 0, 2}, 12, 6.f, 0.f, 0, 1}};  // two explosions
+    c.tracks[0].wrecked = -2.f;  // seen a wreck once: not kept
+    c.tracks[0].states = {{0.5f, kWalk, -3, 1.2f, -1}, {3.f, kInVehicle, -1, 0.f, 1}};  // what the player did
+    c.tracks[1].wrecked = 4.5f;
+    c.fxs = {{1.5f, {2, 3, 4}, {1, 0, 0, 0, 1, 0, 0, 0, 1}, 0xE4DF46D5, 0x12345678, -1, 1.5f, 77, 2.5f, 3, 2, 0, 0}, {3.f, {-1, 0, 2}, {0, 1, 0, 1, 0, 0, 0, 0, -1}, 0, 0x87654321, 0, 1.f, 0, -1.f, 0, 0, 0, -1}};  // two effects, the first keyed, on the first track
     CHECK(saveClip(c));
     auto l = loadClip("selftest");
-    CHECK(l && l->name == c.name && l->tracks.size() == 1 && l->cam.size() == 101);
+    CHECK(l && l->name == c.name && l->tracks.size() == 3 && l->cam.size() == 101);
+    if (l) CHECK(l->tracks.size() == 3 && l->tracks[2].pose.layouts.empty() && l->tracks[2].pose.times.empty() && l->tracks[2].x.size() == t.x.size());
+    if (l) CHECK(l->tracks[0].wrecked == -1.f && near_(l->tracks[1].wrecked, 4.5f) && l->tracks[2].wrecked == -1.f);  // from when a vehicle is a wreck
+    if (l) CHECK(l->tracks[0].states.size() == 2 && l->tracks[0].states[1].state == kInVehicle && l->tracks[0].states[1].seat == -1 && l->tracks[0].states[1].vehicle == 1 && near_(l->tracks[0].states[0].speed, 1.2f) && l->tracks[1].states.empty());  // the doings survive the file
+    if (l) CHECK(l->bangs.size() == 2 && l->bangs[0].type == 7 && near_(l->bangs[0].t, 0.5f) && l->bangs[1].p.x == -1 && l->bangs[1].b == 1 && l->bangs[0].a == 1);  // the explosions survive the file
+    if (l) CHECK(l->fxs.size() == 2 && l->fxs[1] == c.fxs[1] && near_(l->fxs[0].end, 2.5f) && l->fxs[0].asset == 0xE4DF46D5 && l->fxs[0].cls == -1 && l->fxs[0].entity == 0 && l->fxs[0].attached == 2 && near_(l->fxs[0].m[4], 1.f));  // and the effects (a keyed one keeps when it ended)
     if (l) same(l->tracks[0].pose);
-    if (l) { auto& k = l->tracks[0]; CHECK(k.look == t.look && k.lightsAt(0) == 1 && k.lightsAt(2.5f) == 3 && k.lightsAt(9) == 0); }
+    if (l) {  // the look, the lights and the doors survive the file
+        auto& k = l->tracks[0];
+        CHECK(k.look == t.look && k.lightsAt(0) == 1 && k.lightsAt(2.5f) == 3 && k.lightsAt(9) == 0);
+        CHECK(k.door.size() == 5 && k.doorsAt(0.6f) && k.doorsAt(0.6f)->ratio[0] == 0.f && k.doorsAt(2.5f) && k.doorsAt(2.5f)->ratio[0] == 1.f && k.doorsAt(9.f) && k.doorsAt(9.f)->ratio[0] == 1.f);
+        CHECK(near_(k.doorEnd(1, 0), 1.f) && near_(k.doorEnd(2, 0), 1.f) && near_(k.doorEnd(0, 0), 0.f) && near_(k.doorEnd(4, 0), 1.f));  // from where it starts moving: where it stops
+    }
+    if (l && l->tracks.size() >= 2) {  // both layouts survive the file
+        auto& p = l->tracks[1].pose;
+        std::vector<pose::Bone> x, y;
+        pose::Layout lay;
+        CHECK(p.layouts.size() == 2 && p.sample(0.5f, x, &lay) && x.size() == 137 && p.sample(1.5f, x, &lay) && x.size() == 130 && lay.groups.size() == 2);
+        CHECK(lay.ids.size() == 2 && lay.ids[0] == 5555 && lay.ids[1] == 6666);  // and with them the garments' identity
+        CHECK(l->tracks[0].outfit == 0);  // a collection's number is of one run of the game: never in a file
+        for (float at : {0.5f, 1.5f}) {
+            CHECK(p.sample(at, x) && two.sample(at, y) && x.size() == y.size());
+            for (size_t k = 0; k < x.size(); k++) {
+                CHECK(x[k].qs == y[k].qs && x[k].ps == y[k].ps);
+                if (x[k].qs == pose::kValue) CHECK(angle(x[k].q, y[k].q) < 4e-3f);
+            }
+        }
+    }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version
         auto o = loadClip(i.id);
         CHECK(o && !o->tracks.empty());
@@ -165,6 +228,56 @@ int main() {
     CHECK(trackTarget(c, 0, 3, tp, ty) && near_(length(p.pos - tp), std::sqrt(10.f), 1e-2f));
     CHECK(dot(rotate(p.rot, {0, 1, 0}), normalize(tp + V3{0, 0, 0.45f} - p.pos)) > 0.9999f);
 
+    // garments are matched to the recording in order and by size, whatever comes or goes in a body
+    {
+        pose::Layout L;
+        L.groups = {100, 30, 7, 12};
+        L.bones = 149;
+        uint32_t pg[8];
+        int32_t to[8];
+        pg[0] = 100, pg[1] = 30, pg[2] = 7, pg[3] = 12;
+        pose::mapGroups(4, pg, nullptr, L, to);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 2 && to[3] == 3);
+        pg[2] = 12;  // the hat (7 bones) knocked off: the rest stay where they were
+        pose::mapGroups(3, pg, nullptr, L, to);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 3);
+        pg[2] = 5, pg[3] = 7, pg[4] = 12;  // a garment more in this body
+        pose::mapGroups(5, pg, nullptr, L, to);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == -1 && to[3] == 2 && to[4] == 3);
+        pg[0] = 560, pg[1] = 69, pg[2] = 16, pg[3] = 5;  // another outfit: the body by index, no garment alike
+        pose::mapGroups(4, pg, nullptr, L, to);
+        CHECK(to[0] == 0 && to[1] == -1 && to[2] == -1 && to[3] == -1);
+        pg[1] = 12, pg[2] = 30;  // alike ones in another order: the most bones match, in order
+        pose::mapGroups(3, pg, nullptr, L, to);
+        CHECK(to[0] == 0 && to[1] == -1 && to[2] == 1);
+        // a recording that knows its garments by their bone data's address: the same body is told apart so, whatever it wears
+        pose::Layout K;
+        K.groups = {100, 24, 16, 16, 2};
+        K.bones = 158;
+        K.ids = {1111, 2222, 3333, 4444, 5555};
+        uint64_t id[8];
+        pg[0] = 100, pg[1] = 24, pg[2] = 16, pg[3] = 16, pg[4] = 2;
+        id[0] = 1111, id[1] = 2222, id[2] = 4444, id[3] = 3333, id[4] = 5555;  // the two 16s the other way round: told apart all the same
+        pose::mapGroups(5, pg, id, K, to);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 3 && to[3] == 2 && to[4] == 4);
+        id[1] = 9999, id[2] = 8888, id[3] = 7777, id[4] = 6666;  // another body, other addresses (every body has its own, seen in game)
+        pose::mapGroups(5, pg, id, K, to);
+        CHECK(to[0] == 0 && to[1] == -1 && to[2] == -1 && to[3] == -1 && to[4] == -1);  // in other clothes: nothing is guessed
+        pose::mapGroups(5, pg, id, K, to, true);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 2 && to[3] == 3 && to[4] == 4);  // dressed as recorded, every size lining up: by index
+        pg[0] = 100, pg[1] = 24, pg[2] = 5, pg[3] = 16, pg[4] = 16, pg[5] = 2;  // dressed as recorded, a garment more (a bag): the most bones match
+        id[5] = 4242;
+        pose::mapGroups(6, pg, id, K, to, true);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == -1 && to[3] == 2 && to[4] == 3 && to[5] == 4);
+        pg[1] = 25;
+        pose::mapGroups(5, pg, id, K, to);  // sizes that do not line up, in other clothes: nothing
+        CHECK(to[0] == 0 && to[1] == -1 && to[2] == -1 && to[3] == -1 && to[4] == -1);
+    }
+    // a door is asked of the game only when it moves
+    CHECK(doorAsk(0.f, 0.f, false) == kDoorNothing && doorAsk(0.3f, 0.f, false) == kDoorMove && doorAsk(0.49f, 0.3f, true) == kDoorNothing);
+    CHECK(doorAsk(0.6f, 0.3f, true) == kDoorMove && doorAsk(1.f, 0.6f, true) == kDoorMove && doorAsk(0.f, 1.f, true) == kDoorShut && doorAsk(0.f, 0.f, true) == kDoorNothing);
+    CHECK(doorAsk(0.01f, 0.5f, true) == kDoorShut && doorAsk(0.9f, 0.3f, true) == kDoorMove);
+
     Project pr;
     pr.name = "Self test";
     e.marks[0].shake = kHandheld;
@@ -176,7 +289,7 @@ int main() {
     float in;
     CHECK(q.find(e.length() + 1, ei, in) && ei == 1 && near_(in, 1));
     deleteProject(pr.file);
-    deleteClip("selftest");
+    if (!getenv("KEEP_SELFTEST_CLIP")) deleteClip("selftest");  // kept for tools/clipinfo.py when that is set
     printf(bad ? "%d FAILED\n" : "all passed\n", bad);
     return bad != 0;
 }

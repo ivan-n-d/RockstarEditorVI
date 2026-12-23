@@ -1,0 +1,34 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --target RockstarEditor selftest exportsim
+
+      # the export simulation encodes with the real FFmpeg, as the mod finds it: on the PATH
+      - name: FFmpeg
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RockstarEditor
+          path: build/Release/RockstarEditor.dll
+          if-no-files-found: error

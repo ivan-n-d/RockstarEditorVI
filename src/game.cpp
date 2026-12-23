@@ -122,10 +122,10 @@ bool callNative(uint64_t hash, const uint64_t* cells, int n, uint64_t* ret) {  /
         return false;
     }
     NativeContext c{const_cast<uint64_t*>(cells), ret, n, 4};
-    if (DWORD e = guarded(h, &c)) {
+    if (DWORD e = guarded(h, &c)) {  // a fault in the game's own code may have left a lock of its held (seen: the game hung after five of one native): once is enough
         memset(ret, 0, 16 * 8);
-        bad[hash]++;
-        logf("native 0x%016llX faulted (0x%08X)", hash, e);
+        bad[hash] = 5;
+        logf("native 0x%016llX faulted (0x%08X): not asked again", hash, e);
         return false;
     }
     return true;
@@ -171,13 +171,52 @@ Ent handleOf(uintptr_t e) {
     if (e) handleInto(e, &h);
     return h;
 }
+// The handle of an entity that has one, none made. handleOf asks the game in the mode that makes one for an entity without (the
+// executable: game+0x2A6520, mode 2): that is a record in the game's table of script attachments, owned by the script that is
+// current. Fine for the few the mod acts on; a walk of a pool with it made thousands, and on 2026-12-22 the game stopped on its
+// own trap in that table (game+0xD3BBEF) right after the dev command "obj" had the objects of the pool walked twice.
+Ent handleIfAny(uintptr_t e) {
+    alignas(16) Ent h{0, 0};
+    if (e) {
+        __try { fn<void (*)(uintptr_t, Ent*, int)>(S_ENTITY_TO_SCRIPT_HANDLE.rva)(e, &h, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { h.a = h.b = 0; }
+    }
+    return h;
+}
 uintptr_t localPed() { return rd<uintptr_t>((uintptr_t)base + 0xAB56E38); }
+// A thing's model, the hash at +0x60 of its draw handler (the entity's +0x20): right for people and vehicles (seen in game since
+// the first build). An object's is not there: a gurney made by the dev command "obj" gave a bush's hash, then a fence's: the
+// pool slot the mod found for its handle holds what looks like a left-over handler (a stand-in the game makes first?), while
+// GET_ENTITY_MODEL, which goes by the handle itself, gives the gurney. For an object, ask the native (modelNative).
 uint64_t modelOf(uintptr_t e) {
     uintptr_t a = rd<uintptr_t>(e + 0x20);
     uint64_t h = 0;
     safeRead((void*)(a + 0x60), &h, 8);
     return h;
 }
+// A thing's model the way GET_ENTITY_MODEL reads it (the executable, build 1.0.2.1, 0xC51630): the draw handler's number at +0x5C, the
+// model store's record by that number (a pointer the game sets at game+0x76D5C98, the records' stride at game+0x76D5CA0), the hash at
+// +0x60 of the record. The same as modelOf for people; kept for the log (the dev command "objects" compares the two and the native).
+uint64_t modelByStore(uintptr_t e) {
+    static int ready = -1;
+    if (ready < 0) ready = siteOk(S_MODEL_STORE);
+    uintptr_t h = 0, store = 0, rec = 0;
+    uint64_t hash = 0;
+    uint32_t idx = 0, stride = 0;
+    if (!ready || !safeRead((void*)(e + 0x20), &h, 8) || !h || !safeRead((void*)(h + 0x5C), &idx, 4)) return 0;
+    idx &= 0x3FFFFF;
+    if (idx == 0x3FFFFF) return 0;
+    if (!safeRead((void*)((uintptr_t)base + 0x76D5C98), &store, 8) || !safeRead((void*)((uintptr_t)base + 0x76D5CA0), &stride, 4) || !store || !stride || stride > 0x1000) return 0;
+    if (!safeRead((void*)(store + (uintptr_t)idx * stride), &rec, 8) || !rec) return 0;
+    safeRead((void*)(rec + 0x60), &hash, 8);
+    return hash;
+}
+// An object's model by its handle, as GET_ENTITY_MODEL tells it (tick thread; a native call each; no handle made for one without).
+uint64_t modelNative(uintptr_t e) {
+    Ent h = handleIfAny(e);
+    return h && call<bool>(N::ENTITY_EXISTS, h) ? call<uint64_t>(N::GET_ENTITY_MODEL, h) : 0;
+}
+// Not here: the engine's own removal of an object (game+0x1363EA0, what DELETE_OBJECT ends with). Tried by the dev command "obj" on
+// 2026-12-22: the slot the mod had for the handle stayed, so it was not the object's, and a removal of a guess is a risk.
 void transformOf(uintptr_t e, V3& pos, Quat& q) {
     V3 r = rd<V3>(e + 0x40), f = rd<V3>(e + 0x50), u = rd<V3>(e + 0x60);
     pos = rd<V3>(e + 0x70);
@@ -206,6 +245,33 @@ bool setTransform(uintptr_t e, V3 pos, Quat q, bool warp) {
 }
 uintptr_t skeletonOf(uintptr_t e) {
     __try { return fn<uintptr_t (*)(uintptr_t)>(S_PED_SKELETON.rva)(e); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// A vehicle's doors, read in the executable (build 1.0.2.1) in the core of IS_VEHICLE_DOOR_FULLY_OPEN: the component by
+// the id at +0x9C holds at +0x30 as many records of 0xC0 bytes as the dword at +0x24 says; the index the door natives
+// take is the dword at +0x60 of a record, its state object the pointer at +0x8, and how far it is open the float at +0x8
+// of that.
+int doors(uintptr_t veh, Door* out, int most, uintptr_t* records) {
+    static int ready = -1;
+    if (ready < 0) ready = siteOk(S_VEHICLE_COMPONENT);
+    if (ready <= 0) return -1;
+    __try {
+        uint8_t* c = fn<uint8_t* (*)(uint32_t)>(S_VEHICLE_COMPONENT.rva)(rd<uint32_t>(veh + 0x9C));
+        if (!c) return 0;
+        uint32_t n = *(uint32_t*)(c + 0x24);
+        uint8_t* d = *(uint8_t**)(c + 0x30);
+        if (!d || n > 32) return -1;
+        if (records) *records = (uintptr_t)d;  // where the records start (0xC0 bytes each), for the log
+        int k = 0;
+        for (uint32_t i = 0; i < n && k < most; i++, d += 0xC0) {
+            uint8_t* s = *(uint8_t**)(d + 8);
+            if (!s) continue;
+            float ratio = *(float*)(s + 8);
+            out[k] = {*(uint32_t*)(d + 0x60), std::isfinite(ratio) ? ratio : 0.f, s[0x18]};
+            k += out[k].id < 8;
+        }
+        return k;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 // ---- models -----------------------------------------------------------------------------------------------
@@ -251,7 +317,7 @@ void deleteEntity(uintptr_t e, Pool p) {
         if (!slotOf(p, e, &s) || s != slot) return;
         call(N::AS_MISSION_ENTITY, h, true, true);
         alignas(16) Ent ref = h;
-        call(p == Pool::Ped ? N::DELETE_PED : N::DELETE_VEHICLE, (void*)&ref);
+        call(p == Pool::Ped ? N::DELETE_PED : p == Pool::Vehicle ? N::DELETE_VEHICLE : N::DELETE_OBJECT, (void*)&ref);
     });
 }
 
@@ -266,5 +332,6 @@ void ownerPass() {
 
 void noPopulationNow() {  // the game sets these again itself each frame
     for (uint64_t h : {N::DENSITY_PED, N::DENSITY_SCENARIO, N::DENSITY_AMBIENT, N::DENSITY_VEH, N::DENSITY_RANDOM_VEH, N::DENSITY_PARKED}) call(h, 0.f);
+    call(N::NO_VEHICLE_RANGE, 0.f);  // new traffic is made close in only (Kerosene's research: the multipliers alone leave cars coming)
 }
 }  // namespace game

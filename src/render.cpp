@@ -253,10 +253,39 @@ struct Readback {
     ComPtr<ID3D12Resource> buf;
     UINT64 size = 0, fence = 0, present = 0;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-    bool busy = false, thumb = false;
+    bool busy = false, thumb = false, shot = false;
 };
 static Readback g_rb[5];
 static std::deque<int> g_rbOrder;
+
+// A picture of the screen for the one who develops the mod (the dev command "shot"): the back buffer, at most 1280 wide.
+static Shot g_shot;
+static std::atomic<bool> g_shotAsked{false};
+static std::mutex g_shotLock;
+static uint32_t pixel(uint32_t p, int fmt, int& r, int& g, int& b) {
+    if (fmt == DXGI_FORMAT_R10G10B10A2_UNORM) { r = p >> 20 & 255; g = p >> 10 & 255; b = p << 2 & 252; }
+    else if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) { b = p & 255; g = p >> 8 & 255; r = p >> 16 & 255; }
+    else { r = p & 255; g = p >> 8 & 255; b = p >> 16 & 255; }
+    return p;
+}
+static void makeShot(const uint8_t* px, UINT pitch, int w, int h, int fmt) {
+    int s = std::max(1, (w + kShotW - 1) / kShotW);
+    Shot t;
+    t.w = w / s;
+    t.h = h / s;
+    t.px.resize(size_t(t.w) * t.h);
+    for (int y = 0; y < t.h; y++)
+        for (int x = 0; x < t.w; x++) {
+            uint32_t sum[3] = {};
+            int r, g, b;
+            for (int j = 0; j < s; j++)
+                for (int i = 0; i < s; i++) { pixel(*(const uint32_t*)(px + size_t(y * s + j) * pitch + size_t(x * s + i) * 4), fmt, r, g, b); sum[0] += r, sum[1] += g, sum[2] += b; }
+            uint32_t n = uint32_t(s) * s;
+            t.px[size_t(y) * t.w + x] = 0xFF000000 | sum[2] / n << 16 | sum[1] / n << 8 | sum[0] / n;
+        }
+    std::lock_guard<std::mutex> l(g_shotLock);
+    g_shot = std::move(t);
+}
 
 static void makeThumb(const uint8_t* px, UINT pitch, int w, int h, int fmt) {
     std::vector<uint32_t> t(kThumbW * kThumbH);
@@ -288,6 +317,7 @@ static void drain(bool oldest) {
         D3D12_RANGE rd{0, (SIZE_T)r.size};
         if (SUCCEEDED(r.buf->Map(0, &rd, &p))) {
             if (r.thumb) makeThumb((uint8_t*)p, r.fp.Footprint.RowPitch, r.fp.Footprint.Width, r.fp.Footprint.Height, r.fp.Footprint.Format);
+            else if (r.shot) makeShot((uint8_t*)p, r.fp.Footprint.RowPitch, r.fp.Footprint.Width, r.fp.Footprint.Height, r.fp.Footprint.Format);
             else exporter::onFrame((uint8_t*)p, r.fp.Footprint.RowPitch, r.fp.Footprint.Width, r.fp.Footprint.Height, r.fp.Footprint.Format, r.present);
             D3D12_RANGE none{0, 0};
             r.buf->Unmap(0, &none);
@@ -301,7 +331,7 @@ static void barrier(ID3D12Resource* res, D3D12_RESOURCE_STATES a, D3D12_RESOURCE
     x.Transition = {res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
     g_list->ResourceBarrier(1, &x);
 }
-static void copyOut(ID3D12Resource* back, uint64_t present, bool thumb) {
+static void copyOut(ID3D12Resource* back, uint64_t present, int kind) {  // 0 a picture for the export, 1 the thumbnail of a clip, 2 a picture for the developer
     int i = -1;
     while (i < 0) {
         for (int k = 0; k < 5; k++) if (!g_rb[k].busy) i = k;
@@ -329,7 +359,8 @@ static void copyOut(ID3D12Resource* back, uint64_t present, bool thumb) {
     g_list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     barrier(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
     r.busy = true;
-    r.thumb = thumb;
+    r.thumb = kind == 1;
+    r.shot = kind == 2;
     r.present = present;
     r.fence = g_fenceValue + 1;
     g_rbOrder.push_back(i);
@@ -337,6 +368,13 @@ static void copyOut(ID3D12Resource* back, uint64_t present, bool thumb) {
 void setCapture(bool on) { g_capture = on; }
 void requestThumbnail() { std::lock_guard<std::mutex> l(g_thumbLock); g_thumb.clear(); g_thumbWant = 1; }
 std::vector<uint32_t> takeThumbnail() { std::lock_guard<std::mutex> l(g_thumbLock); return std::move(g_thumb); }
+void requestShot() { { std::lock_guard<std::mutex> l(g_shotLock); g_shot.px.clear(); } g_shotAsked = true; }
+bool shotReady() {
+    if (!g_shotAsked) return false;
+    std::lock_guard<std::mutex> l(g_shotLock);
+    return !g_shot.px.empty();
+}
+Shot takeShot() { std::lock_guard<std::mutex> l(g_shotLock); g_shotAsked = false; return std::move(g_shot); }
 
 // ---- textures -----------------------------------------------------------------------------------------------
 struct Tex { ComPtr<ID3D12Resource> res; uint64_t id; };
@@ -420,8 +458,9 @@ static void frame(IDXGISwapChain* sc) {
     g_alloc[fi]->Reset();
     g_list->Reset(g_alloc[fi].Get(), nullptr);
 
-    if (g_capture && exporter::wantsFrame(number)) copyOut(back.Get(), number, false);
-    else if (g_thumbWant == 1 && !ed::s.open) { g_thumbWant = 0; copyOut(back.Get(), number, true); }
+    if (g_capture && exporter::wantsFrame(number)) copyOut(back.Get(), number, 0);
+    else if (g_shotAsked && !exporter::active()) copyOut(back.Get(), number, 2);
+    else if (g_thumbWant == 1 && !ed::s.open) { g_thumbWant = 0; copyOut(back.Get(), number, 1); }
 
     static double last = nowSec();
     double now = nowSec();

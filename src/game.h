@@ -53,12 +53,18 @@ PoolView pool(Pool p);
 std::vector<uintptr_t> live(Pool p);
 bool slotOf(Pool p, uintptr_t ptr, uint32_t* out);  // index | generation; false if it isn't a live slot
 Ent handleOf(uintptr_t ent);
+Ent handleIfAny(uintptr_t ent);         // the handle of one that has one; none made (handleOf makes one for an entity without: a record of the script that is current)
+uintptr_t pointerOf(Pool p, Ent e);  // the entity a script handle is of, 0 if there is none
 
 uintptr_t localPed();
 uint64_t modelOf(uintptr_t ent);
+uint64_t modelByStore(uintptr_t ent);  // by the model store, as GET_ENTITY_MODEL does; for the log
+uint64_t modelNative(uintptr_t ent);   // by GET_ENTITY_MODEL and the handle: an object's model (a native call each)
 void transformOf(uintptr_t ent, V3& pos, Quat& q);
 bool setTransform(uintptr_t ent, V3 pos, Quat q, bool warp);
 uintptr_t skeletonOf(uintptr_t ent);
+struct Door { uint32_t id; float ratio; uint8_t flags; };  // a vehicle's door: the index the door natives take, how far open it is (0..1), a flag byte of its state
+int doors(uintptr_t veh, Door* out, int most, uintptr_t* records = nullptr);  // how many it has (at most `most` written out); -1 if they cannot be read; where its records start, if asked
 
 // models and spawning (tick thread)
 struct Model { uint32_t id = 0; bool ok = false; };
@@ -69,7 +75,9 @@ void releaseModel(uint16_t req);
 int beginSpawn(Pool p, uint64_t model, V3 at, float heading);  // 0: refused
 int pollSpawn(int id, uintptr_t* out);  // 0 not yet, 1 there, -1 failed
 void dropSpawn(int id);                 // not wanted any more: deleted once it is there
+int beginGive(Ent ped, uint32_t key);   // an item (a weapon) into a person's inventory, as the game's cheats do; pollSpawn tells when (1 given, -1 not)
 void serviceSpawns();                   // in the owner's pass
+extern std::atomic<int> spawnLate;      // create tasks that did not finish (the scene's log)
 
 // Cameras, focus, mission entities and create tasks belong to the script thread that made them and go when it ends. The
 // mod's frame runs in whichever thread calls first; what must belong to somebody is handed to the owner, a lasting one.
@@ -96,9 +104,52 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     SET_ENTITY_COLLISION = 0xF6BAC47309907DF6, FREEZE_ENTITY = 0x294E68AB82610485, SET_ENTITY_INVINCIBLE = 0x3BD903475A3C78C9,
     AS_MISSION_ENTITY = 0xF7D1A79123E63D77, NO_LONGER_NEEDED = 0xE9D4698BB68E2D07,
     ENTITY_EXISTS = 0xD1F0E9882BD42914, DELETE_PED = 0x066C9A3A33F10EBF, DELETE_VEHICLE = 0x73B58F071DF56F62,
-    CLEAR_TASKS_NOW = 0x834CDF67555CB075, BLOCK_EVENTS = 0x9268240B607556B2, CAN_RAGDOLL = 0xA95AB1D54ED7C88F,
+    CLEAR_TASKS_NOW = 0x834CDF67555CB075, BLOCK_EVENTS = 0x9268240B607556B2,
+    CAN_PLAY_AMBIENT_ANIMS = 0x66DA58F19C8C2ECB, CAN_PLAY_AMBIENT_BASE_ANIMS = 0xEADAB8BFF14FA7A2, PLAY_ENTITY_SCRIPTED_ANIM = 0xB818030E885E113A, STOP_ENTITY_ANIM = 0x79216EA6879A6E26, IS_PED_SHOOTING = 0x32F80E5ECB9E97D7,
+    IS_PED_RUNNING_MELEE_TASK = 0x72CA8A3B6BECD283, IS_PED_IN_COMBAT = 0x9959D871B7A60E03, IS_PED_IN_WRITHE = 0xD91829BF21492ADE, CAN_RAGDOLL = 0xA95AB1D54ED7C88F,
     DISABLE_CONTROL = 0xF863094301664992, EVERYONE_IGNORE = 0x76DA47ADCB9CF589, POLICE_IGNORE = 0x3CDC5451252F7504,
-    NO_ROAD_POPULATION = 0x577DA37A39233D5C, ROAD_POPULATION = 0x1ADD715E436F420B,
+    NO_ROAD_POPULATION = 0x577DA37A39233D5C, ROAD_POPULATION = 0x1ADD715E436F420B, VEHICLE_LOD = 0x615133F0A0A1D4E4,
     IS_IN_VEHICLE = 0xE2DA35F466854298, IS_SCREEN_FADED_OUT = 0x20D007B80AB8D37F,
-    MINIMAP_OVERRIDE = 0xA1EA197B49682366, IS_ENTITY_DEAD = 0x18AFB44582A4E077;
+    MINIMAP_OVERRIDE = 0xA1EA197B49682366, IS_ENTITY_DEAD = 0x18AFB44582A4E077,
+    // from Script Hook VI's native list as ViceHook carries it (CC BY 4.0), used as ViceHook's source does
+    DELETE_OBJECT = 0x78DD3D9C6CE6EBD9, IS_MISSION_ENTITY = 0xB24B442EEC7E6F09, GET_ENTITY_SCRIPT = 0x5B4D4934A2E49B9E,
+    IS_ENTITY_ON_SCREEN = 0x272487E09EC3EA2A, IS_ENTITY_OCCLUDED = 0x7B9BA9DBEBFE7717,
+    HASH_OF_THREAD = 0xCA4D7C2F8DB34762, CURRENT_PED_WEAPON = 0x465FE2ABC5781BB4, WEAPON_OBJECT_OF_PED = 0x4BFA2EE339598764,
+    SET_CURRENT_PED_WEAPON = 0xAB6883F352096D4D, HAS_PED_GOT_WEAPON = 0x770BD74372134FD0,
+    // not asked: it hangs the game with people in the street (recorder.cpp)
+    FORCE_PED_AI_AND_ANIM = 0xEDB7D5E5DDF7BC7F,
+    GET_PLAYER_INDEX = 0x26A8372BB81C7A4F, IS_PLAYER_PLAYING = 0x93551A734004CA67,
+    GET_ENTITY_MODEL = 0x6DEF2C9A2589560C, GET_ENTITY_ALPHA = 0xB050D415E44AFE9D, NUMBER_OF_VEHICLE_DOORS = 0x187C68171888220C, VEHICLE_DOOR_FULLY_OPEN = 0xC3856EF8851E6EEB,
+    IS_FROZEN = 0xA848BFF0F7C2B682, GAME_PAUSED = 0xD74E21B50513F772,
+    VEHICLE_DOOR_BROKEN = 0xFD52CBFD168644A9, SET_VEHICLE_DOOR_OPEN = 0x5B98DBEDAAF31C6D, VEHICLE_DOORS_SHUT = 0xA4EE0DA55B00329B,
+    SET_VEHICLE_DOOR_CONTROL = 0x457EB1302A80EF14, SET_VEHICLE_DOOR_SHUT = 0xE02F15F695C3DB46,
+    // what a person wears (look.cpp; the working names are ViceHook's)
+    OUTFIT_MAKE = 0xF3C87E2F9F2FF6B1, OUTFIT_COPY_PED = 0xB50C7619AE6B8700, OUTFIT_LOOK = 0xAFA09F8BEEEE7FB7, OUTFIT_LOADED = 0xFCB8DFE9665755DB,
+    OUTFIT_WEAR = 0x33E80177B03DA5B6, OUTFIT_RELEASE = 0x8D7FC24751107432,
+    ADD_EXPLOSION = 0x6256DACF8290A709, EXPLODE_VEHICLE = 0x13A896288A231261, IS_VEHICLE_DRIVEABLE = 0xF09D8C864792D64E,
+    SET_VEHICLE_BODY_HEALTH = 0x0D73985FAA33551B, SET_VEHICLE_ENGINE_HEALTH = 0x74B9AB107423A466, SET_ENTITY_VELOCITY = 0x91692E90E3664484,
+    SET_PED_INTO_VEHICLE = 0x61E3F9C208A4F29D, WARP_PED_OUT_OF_VEHICLE = 0x44C88ED01F49E127,  // seat -1 driver, n passenger, -2 the first free
+    IS_PED_IN_ANY_VEHICLE = 0xE2DA35F466854298, IS_PED_IN_VEHICLE = 0xD86446245C11B5F8, GET_SEAT_PED_IS_USING = 0xDDD5FF1AB18934A8,
+    IS_PED_DEAD_OR_DYING = 0x7736AFC7CCE82124, IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688, IS_PED_STILL = 0x1070FE7F53D6DAC1, IS_PED_WALKING = 0xD464F8E521B3E7B4,
+    IS_PED_RUNNING = 0xE890D75D3AD79003, IS_PED_SPRINTING = 0xD3F03E97A81BA832, GET_ENTITY_SPEED = 0x5ACC207E04945AEF,
+    CLEAR_AREA = 0x15882A4EC477D569,  // (place, radius, flags): flag 8 the ambient vehicles of the sphere (the player's, missions' and ours kept)
+    CLEAR_PED_BLOOD = 0x5A5BA7E8701DD98A,  // CLEAR_PED_ENV_DIRT 0x597BAD5A9A7A26AA is not asked: its core writes through a component it never looks for
+    // particle effects (ptx.cpp): unnamed in the lists; what they take was read off their handlers (research\ptfx.md): the turn in radians,
+    // the last int a seed. An effect is looked up by its name in the assets that are loaded, so the asset is asked for first and named
+    // before each start (that naming lasts one start)
+    PTF_ASSET_REQUEST = 0x43F2B1700D4DCAC4, PTF_ASSET_LOADED = 0x6EC70A299A448D0D, PTF_ASSET_RELEASE = 0x61E37E5D0DF7997D,
+    PTF_USE_ASSET = 0x3DCB22ED5EF24F80,
+    PTF_AT_PLACE = 0xAEF262DAD70A4BA1,         // (name, place, turn, scale, invert x, y, z, 0, seed): one that ends by itself, nothing comes back
+    PTF_AT_PLACE_KEYED = 0x98DF1D7AC33CD18C,   // the same for the other family (the engine's own keyed rules): a handle comes back, to let it go by
+    PTF_REMOVE = 0x863676D6BA6A670A,           // (handle, false)
+    PTF_EXISTS = 0x9E1770D5622A500A,           // (handle): the game still has it
+    // what a thing is to the population (Kerosene's research, read in game): 1 to 5 the random kinds of the street, 7 a mission's;
+    // IS_ENTITY_A_MISSION_ENTITY is true of ordinary traffic in this game
+    ENTITY_POPULATION_TYPE = 0x492847A4521D779D,
+    NO_VEHICLE_RANGE = 0xFA3FF61B2CBDA50C,     // (float) new ambient vehicles are made within this range: 0, while the editor is open
+    RANDOM_TRAINS = 0x817D5675EEA93911,        // (bool), back on when the editor closes
+    RANDOM_BOATS = 0xB1C924780BB2BB92,         // (bool), the same
+    SET_ENTITY_LOD_DIST = 0x58378840A04BF80F,  // (entity, int): how far it is drawn in full detail (an experiment for faces and weapons in hands)
+    GIVE_WEAPON_COLLECTION = 0x338DA2FB7665FB50,  // (ped, collection, type): the game's weapon sets, synchronously; asked with one weapon's hash for the collection
+    ENTITY_COORDS_NO_OFFSET = 0x53E25C7ADC65CCAE;  // (entity, place, x on, y on, z on, 0): the game's own placing, which carries what is seated in a vehicle along
 }

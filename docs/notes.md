@@ -1,0 +1,754 @@
+# Notes on the game, found while working on this fork
+
+All of it is about the Xbox Series build 1.0.2.1 (`game_scarlett_master.exe`, PE timestamp `0x6AF783D4`) as vodka runs it.
+Addresses are RVAs in the title image. Where a fact comes from another project it says so.
+
+## Poses
+
+- **Not `FORCE_PED_AI_AND_ANIMATION_UPDATE`** (`0xEDB7D5E5DDF7BC7F`): tried on 2026-12-22 with `force_anim`. Its
+  handler (game+0x4BC9FF0) takes the person's component by the id at +0x9C (game+0x4FA1860), and with the first flag on
+  calls game+0x1FB81D0, whose first instruction is `or byte [rcx+0xE5B], 0x80` with no look for nothing: for people in the
+  street there is no such component, so it writes to 0xE5B. The mod's guard caught five of these, and the game hung and
+  went down by its own emergency exit (game+0x29E0880: a write to 0 on purpose) at the first recording with it on. A
+  native that faulted once is not asked again (game.cpp), and a fault in the game's code may leave a lock of it held.
+- The pose routine (`eval_pose`) is called for every skeleton each frame, some 2,500 times a second in a street.
+  The player and people near the camera answer nearly every request for their pose (96 to 100 %).
+- **People off camera are animated by the game about 4 times a second:** a third of the requests answered, regular gaps
+  of 0.23 to 0.29 s. Redemption Editor measured the same in Red Dead Redemption 2, and its `docs/research/peds-puppets.md`
+  and `pose-bind-and-finalizer.md` say how it made the engine animate recorded people at full detail there. Not done here yet.
+- **A body's layout changes while it is recorded**: the groups of its skeleton (the body's own, then one per garment) come
+  and go with what is taken in hand and what a hit does to the clothes. In one 70 s clip with a fight in it the player
+  had 1,065 frames of another layout (of 3,022 captured) and the two fighters 716 and 1,360. Until format 4 every such
+  frame was thrown away and the person stood frozen from that moment on. Now each layout of a track has its own reference
+  pose (up to 16 layouts a track; beyond that frames are left out and counted).
+- Some "people" have no skeleton the mod can find (models `7FAA4948BF9821A5`, `B2C77AE94D15791C`,
+  `11407CE84A6C4684`, `03BB33360683F90B`, animals most likely): no poses, and none needed.
+- The player's skeleton has 881 bones in 12 groups (560 of them in the body). A pose key of the player is about 8 KB,
+  because nearly every bone differs from the reference pose every time: 30 MB a minute.
+- On playback the game may skip a puppet's animation update when it draws it at a low level of detail, and then the pose
+  written just before the routine is not used (Redemption Editor's notes again): a puppet "blinks". LOD multiplier and
+  always-prerender natives would be the remedy; they have no name in the native list yet.
+
+## A vehicle's doors
+
+Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x4A89FE0`, core `0x4AA78D0`):
+
+- the vehicle's component, by the id at `+0x9C` (the lookup at `0x4F1BF10`), holds at `+0x30` as many door records of
+  `0xC0` bytes as the dword at `+0x24` says;
+- the index the door natives take is the dword at `+0x60` of a record (the finders at `0x51F88F0` and `0x99B8C0` look
+  for it); its state object is the pointer at `+0x8`;
+- how far open the door is, is the float at `+0x8` of the state; its byte at `+0x18` has bit 0 for fully open; the door's
+  own flags are the dword at `+0x58` (bit 18: counts as open).
+- `SET_VEHICLE_DOOR_CONTROL` (core `0x4A9DF90`) takes the vehicle types 0 to 14 that are bits of `0x707F`, and ends in
+  the setter `0x1ABA480(door, ratio, 1, owner, ...)`, which sets flags, plays the door's sounds and makes events: not a
+  thing to call every frame. On playback the mod asks for a door when its place moves by a fifth, or it opens or shuts.
+- `SET_VEHICLE_DOOR_OPEN(veh, door, p1, p2)` (core `0x4A9DB30`) is the same setter with ratio 1.0 and `p1` as its mode.
+
+## Entities and scripts
+
+- The game stops a script's spawns at what it owns as mission entities: 98 vehicles, 120 peds (ViceHook's findings on this
+  build). A clip with 108 vehicles left 15 create tasks hanging ("a create task did not finish") and those vehicles never
+  appeared.
+- Who owns what, by natives: `IS_MISSION_ENTITY` (`0xB24B442EEC7E6F09`), `GET_ENTITY_SCRIPT`
+  (`0x5B4D4934A2E49B9E`: the owning thread's id), `GET_HASH_OF_THIS_SCRIPT_NAME` (`0xCA4D7C2F8DB34762`).
+- The object pool: some 2,300 objects in a street, about 700 of them within 125 m of the camera, and 0 to 14 of those
+  moving in any second.
+- `VI_CREATE_OBJECT_ASYNC` (`0xB5D931480F975EE7`, 11 cells), task type `0x5A67CA801EB43EC7`: see `src/spawn.cpp` and
+  ViceHook's `docs/SPAWNING.md`. The create task loads the model itself: waiting for it with the mod's `requestModel`
+  (made for peds and vehicles) never came to an end for an object.
+- `VI_GIVE_ITEM_TO_PED_ASYNC` (`0xF6B90B9A3B4F8493`), task type `0x8DD851918FCDCCA4`: as ViceHook's `giveWeapon`.
+
+## Hands
+
+- `GET_CURRENT_PED_WEAPON` (`0x465FE2ABC5781BB4`), called as `(ped, &key, 0, 0)`, gives the key of what is in the hand;
+  `0x5595784F` is "Unarmed" (the player). People in the street answered 0, `0x117C38E9` or `0x36570765`.
+- `GET_WEAPON_OBJECT_FROM_PED` (`0x4BFA2EE339598764`) gives the weapon object; `GET_ENTITY_MODEL`
+  (`0x6DEF2C9A2589560C`) its 64-bit model key.
+- `GET_CURRENT_PED_WEAPON_ENTITY_INDEX` (`0x650F4A03C4C6F56C`) gave nothing for the pistol in the player's hand.
+- In the first diagnostic build the player let go of what he held while a recording ran. Each second of it the game was
+  asked the three natives above; the dev commands `hand1` to `hand3` asked them one at a time, and in game (2026-12-22)
+  `hand2` made the player let go of the pistol and `hand1` did not: `GET_WEAPON_OBJECT_FROM_PED` is the one. Since then
+  it is asked nowhere, and a recording asks the game nothing of the kind unless `weapons` is on, and then only
+  `GET_CURRENT_PED_WEAPON`.
+
+## Export
+
+- FFmpeg's AMD encoders (`h264_amf`, `hevc_amf`: `-quality speed|balanced|quality`, and `-rc vbr_peak`, `cbr` or `cqp` with
+  `-qp_i` and `-qp_p`) work on a Radeon RX 6800 with the FFmpeg in `C:\Program Files\FFmpeg`; Intel's (`h264_qsv`,
+  `hevc_qsv`: `-preset`, `-global_quality`) need Intel's graphics. An encoder the machine lacks makes FFmpeg stop with
+  "Could not open encoder before EOF": the mod says so, and to take a software one.
+
+## Time
+
+- The mod's tick runs once a game frame: 28 to 30 a second in these tests. vodka's frame generation doubles the presents.
+
+## Garments
+
+- A stand-in made for a clip gets whatever clothes the game picks, so its skeleton has other groups than the recording
+  had. Clips before version 5 paired the garments by bone count, which on such a stand-in gave the pose of one garment to
+  another of the same size: stretched clothes and hair, and legs posed by a coat (seen in game, 2026-12-22).
+- Since version 5 a recording knows each garment by the address of its bone data (`Layout::ids`), and a garment of a
+  stand-in gets the pose of the recording's only when it is that garment. In the same run of the game that is exact; in
+  another the same clothes have other addresses, so garments go by index there only when every size lines up, and
+  otherwise get nothing. Garments with no counterpart keep the game's own animation (`[playback] garment_bind`, `gbind`
+  among the dev commands), which poses them as the model rests, with the recorded body.
+- The remedy is the recorded outfit on the stand-in, ViceHook's route (`outfitSave`, `outfitApply`, its `src/spawn.cpp`;
+  found with VISE): `VI_CREATE_OUTFIT_COLLECTION` (`0xF3C87E2F9F2FF6B1`), `VI_COPY_PED_TO_COLLECTION`
+  (`0xB50C7619AE6B8700`, ped and collection), and later the engine's load of the collection's look (`outfit_request` of
+  ViceHook's patterns, game+0x27993D0; called as `request(collection, 6, none, none)` with 32 zero bytes for a delegate
+  that is none), `COLLECTION_APPEARANCE` (`0xAFA09F8BEEEE7FB7`, 12 bytes), "loaded" (`0xFCB8DFE9665755DB`), and
+  `APPLY_ITEM_TO_PED` (`0x33E80177B03DA5B6`: ped, the look, 0). The number of a collection is good in the run of the
+  game it was made in only: it is not written to clips. `src/look.cpp`.
+
+## A thing's model
+
+- `GET_ENTITY_MODEL` (game+0xC51630) takes the draw handler at +0x20 of the entity, the model's number at +0x5C of it,
+  the record by that number from the model store (a pointer the game sets at game+0x76D5C98, the stride at
+  game+0x76D5CA0; game+0x4E929D0), and the model's hash at +0x60 of the record. For people and vehicles the hash is at
+  +0x60 of the handler itself too, which is what the mod reads (`modelOf`).
+- For an object made by the dev command `obj` neither read is right: the slot the mod finds for the handle the create task
+  gave answered "bush" and then "fence" (2026-12-22, twice), by the store "fence", while `GET_ENTITY_MODEL` on the same
+  handle said the gurney. The slot is probably a thing the game makes before the object (its draw handler memory not
+  its own), and several slots may answer to one handle; `obj` counts them now, and the object's model is asked by the
+  native (`modelNative`). The dev command `objects` tells the three readings for the three nearest things.
+
+## Deleting
+
+- The engine's own removal of an object (game+0x1363EA0), asked for a slot the mod held, removed nothing (2026-12-22):
+  the slot was not the object's (see "A thing's model"). Not asked any more.
+- `DELETE_VEHICLE` (game+0x4AB70F0) looks at nothing: the engine's removal at once. `DELETE_PED` (game+0x1A232E0) and
+  `DELETE_OBJECT` (game+0x19BAF90) look first at the entity's record for the script that is current (the script's number
+  the game keeps at game+0xAAD383C; the record by game+0x4E8F440 of the record holder at entity+0x10), at whether its
+  owner is the current thread, and `DELETE_OBJECT` at a flags byte at +0x70 of the record (bit 2: not removed); they say
+  nothing when they will not. The dev command `obj` logs all three when the object stays, and then asks the engine's own
+  removal (game+0x1363EA0).
+
+## A held world
+
+- `SET_GAME_PAUSED` (`0xD74E21B50513F772`, what GTA V's own editor holds the world with) is in this build (handler
+  game+0x3E906E0, core game+0x3E96360). Pausing sets two one-shot bytes, "hold" at game+0x744627A and "let go" at
+  game+0x744627B (the leaves game+0x2226A50 and game+0x2226A60), and marks the script that called it as one that goes on
+  running (byte +0x39D of its thread, found by the table walk of game+0x29D5E60); letting go clears that byte on every
+  thread. A routine of the frame (game+0x22265B0 ...) turns the one-shot bytes into the game's pause byte at
+  game+0xABBE2E1, which some 900 places in the executable ask before they go on.
+- What that holds is the whole simulation, the posing of skeletons too, and the mod's tick hangs on the native calls of
+  scripts: an editor in a held world needs its own tick and to pose its actors itself. The dev command `hold <seconds>`
+  measures what goes on meanwhile (the mod's ticks, the pose routine's calls, the frames).
+
+## Cloth and hair
+
+- In Red Dead Redemption 2 the hair, manes and tails are cloth pieces of the ped (128 handles of its variation object),
+  simulated as vertices; Redemption Editor records bones only and lists "cloth vertices" among what it skipped ("no function
+  that hands the vertices was found"). Nothing of the kind is recorded here either: a garment's bones are, by the pose
+  routine; what the game simulates beyond them on a stand-in is its own.
+- The people of the street have no garment bones at all (seen in clips of 2026-12-22/23: their skeletons are one group of 118 to
+  131 bones, with at most a group of 2 to 8 beside it; the player's model has the body of 560 and ten garments of 69 to 5).
+  So on a stand-in the clothes and the hair are simulated, never replayed: they are right only while the stand-in's own
+  simulation runs every frame on the recorded body.
+- How the game poses and simulates one skeleton in a frame (the image, 2026-12-23; `tools\decompile.py` of the research
+  folder, C of every function):
+  - the pose routine `game+0x4DA5740(skeleton, frame, out)` makes the bones of every group from the frame's channels; it is
+    called by `0x4DA5670`, by the pose job `0x48AB3F0` (enqueued by `0x48AA100`) and by `0x329710`, `0x2BB4390`;
+  - the scheduler `0x48B4840` of a skeleton first enqueues the copy job `0x48ADB00` (through `0x48ADBA0`), then the pose
+    job. The copy job calls `0x4F180A0(dst, src, map, size, full, zero)`: selected bones by a table of pairs, or the whole
+    buffer; the copies are what hair, lashes and cloth are worked out from (Kerosene's notes on the pose hook say so too);
+  - the job `0x2BB3E70` copies the skeleton the same way (`0x4F180A0`, `0x5528170`) and runs the body's "expressions" on it,
+    one call of `0x6E9390(expression, ...)` for each that passes three masks: `expr+0x7C & comp+0xE8`,
+    `1 << (comp+0xA4 & 0x1F) & expr+0x7D`, and `expr+0x7E & 1 << (comp+0x98 - 1 + (comp+0x98 < 3))`: the third byte of
+    the component looks like the body's LOD and each expression has the LODs it runs at. An expression off is a spring, a
+    fit or a hair that does not follow.
+- A skeleton's data: `+0x14` the count of groups, `+0x18 + 8*i` the data of a group, in it `+0x6C` (u16) the bones,
+  `+0x18` the size of a hash table and `+0x20` the table (8 bytes a slot: name hash, bone index; 0xFFFFFFFF is empty),
+  `+0x28` the bone records with the name hash at `+0x1C` (`0x47DC0` is the lookup, `0x746E0` finds a bone in all groups).
+
+## A frozen ped
+
+- The flag is bit 1 of the byte at `entity+0x36`: `_IS_ENTITY_FROZEN` (`0x3C0DE10`) reads it through `0x20842F0`. 85 functions
+  test it (`test byte ptr [r+0x36], 2`). `FREEZE_ENTITY_POSITION` (`0x3C08A00`, core `0x3C32630`) does not write the bit
+  itself: it looks a component up by the id at `+0x9C` (`0x50BB780`) and calls its virtual method at vtable `+0x1D8` with the
+  flag. For a ped (type byte `+0x30` == 4) it compares the wanted flag with "flag `+0x31 & 0x41` or dword `+0x34 & 0x60000`",
+  and when the wanted flag is "not frozen" and the ped sits somewhere (`0x4FFEA40` of the component of `0x4ED8740`) it ends
+  in `0xA9AE40(ped, true, 0, 0)` or `0x5461E90(ped, true, 0)`.
+- Entity types by the byte at `+0x30`: 2 and 3 are handled apart from 4 (a ped) in the freeze.
+
+## Tools, in `tools/`
+
+- `clipinfo.py "<clip>.rec" [--top N]`: what a clip holds, track by track (keys, poses and their pauses, layouts, doors,
+  hands). Plain Python, nothing to install.
+- `exe_tool.py <game_scarlett_master.exe> natives <id>...`: the native handlers by id in the title image (the mod's own
+  method in `src/game.cpp`); `disasm <rva>` and `calls <rva>`: what a handler does; `bytes <rva> <n>`: a line for
+  `src/sites.h`. Needs `pip install pefile capstone`. `find "<bytes with ? for any>"`: where a pattern is in the
+  title image, as ViceHook writes its patterns.
+
+## Clips
+
+- A track without poses (a person the mod found no skeleton of) is written with no layout. Until 2026-12-22 the reader
+  refused a clip with such a track in it ("can't be read"), and a clip recorded in a run was played from memory only:
+  it opened in the run it was made in and never after. The reader takes no layouts as none now; the files were whole.
+- Version 9 keeps the particle effects after the wrecks: a count, then each one field by field (82 bytes: time, place, three rows
+  of the turn, asset, name, class, scale, seed, when it ended, the axis bits, what it was on, the track of it). The reader sorts
+  them by time and drops them all if one is damaged. A track the file names (the vehicle a person sat in, the entity an effect was
+  on) is put right when tracks with less than two places are dropped at the end of a recording, which was not done before for the
+  vehicle (a track could have moved up a place).
+- `tools/clipinfo.py` read the doings of version 8 in the wrong place (after the explosions, not in each track): put right, and it
+  counts effects now.
+
+## Handles and the game's table of script attachments
+
+- `handleOf` asks the engine for an entity's script handle in the mode that **makes one** for an entity without (game+0x2A6520, third
+  argument 2): with none found it calls game+0x445690, which looks for the entity's record for the script that is current and, with
+  none, adds one (game+0xD3BB00) to the table of script attachments at game+0x95F84A0. Mode 0 looks only (`handleIfAny`).
+- So a walk of a pool with `handleOf` adds a record for every entity in it. `pointerOf` walked the pool that way to find the entity of a
+  create task's handle: for objects some 3,500 records a walk, and the dev command "obj" had two walks in one tick on 2026-12-22; the game
+  stopped on its own trap (an `int3` the adding jumps to with no storage for the table, game+0xD3BBEF; ViceHook's crash report says
+  0x80000003). `pointerOf` goes by the handle now, the way the natives do: the ref lookup game+0x4372D0, under its own lock.
+- The walking had another fault: with a handle that several slots answer to (a thing the game makes before an object and the object), it
+  took the first. By the lookup the natives get the object itself.
+
+## Explosions
+
+- Every explosion goes through game+0x1C581A0 (the record it takes, `bool`, `u32`), from 21 places: the cores of ADD_EXPLOSION
+  (game+0x593BE00), ADD_OWNED_EXPLOSION and ADD_EXPLOSION_WITH_USER_VFX, projectiles, vehicles. It reads TLS and may be called from any
+  thread. The record (0x140 bytes; filled by game+0x1C58060 and ADD_EXPLOSION's core): the kind at +0x00, the place at +0x10, the radius
+  at +0x3C, another distance at +0x48, two flags at +0x54 and +0x55; ADD_EXPLOSION's core sets +0x137 to 1, the others leave it.
+- Not every explosion goes through it: in game on 2026-12-22 a car's did and a grenade's did not. What the natives ask is the
+  manager's list of what is exploding now: the core of IS_EXPLOSION_IN_SPHERE (game+0x25499C0) goes, under the manager's lock,
+  through the 32 places at game+0x7645500, each a pointer to an explosion with its kind at +0x00 and its place at +0x60. `src/fx.cpp`
+  reads that each tick of a recording (guarded, without the lock) and keeps what is new in it; the hook stays for radius and flags
+  where it has them. Playback asks ADD_EXPLOSION(place, kind, 1.0, true, true, -1.0) as the game's own scripts do. Other particle
+  effects (muzzle flashes, impacts) go another way: no START_PARTICLE_FX native is in the lists of this build.
+
+## A frozen ped
+
+- Seen again the same day: "collision on (second flag true), then unfrozen", three times over, left the player frozen (`_IS_ENTITY_FROZEN` 1); "unfrozen, then collision on (both flags false)" freed him. The landing does the second order.
+- `FREEZE_ENTITY_POSITION` on a person is kept count of: the player is frozen on entering the editor and again as an actor of the clip,
+  and one call with "no" left `_IS_ENTITY_FROZEN` true (seen in game, 2026-12-22); the second freed him.
+
+## Addresses of garments' bone data
+
+- Each body has its own: a stand-in dressed as recorded had groups of the very same sizes in the very same order, and of eight
+  garments two addresses were alike and six not (2026-12-22). They tell the same body's garments apart and little more; garments of
+  a body in the recording's clothes go by size.
+- A garment without a pose of its own does not follow the body: left as the model rests, it stands where the entity is while the
+  body lies down; left to the game's own animation, it goes with that (an idle stand) while the body does the recording's. So a
+  stand-in's garments need the recording's pose, and that needs the recording's clothes.
+
+## A grenade's explosion
+
+- Kind 0, and seen only in the game's list (never in the hook): made again by ADD_EXPLOSION it is in the list and has no look. The
+  look of a grenade's explosion is the projectile's own, which the clip does not have. `grenade_as` makes it as another kind.
+
+## ADD_EXPLOSION's flags
+
+- Made again as the hook saw them (first flag 1, second 0) the car's (kind 45) and the station's (7, 39) showed; made with the
+  second flag 1 nothing showed: kinds 1 to 8 by hand (`bangs`), and a grenade's from the game's list. The second flag is kept 0.
+- The list's explosion has only kind and place (so far); it is made again as (place, kind, 1.0, true, false, -1.0).
+
+## Collections for the run of the game
+
+- Not in the file, and the editor reads a clip from its file whenever its cache was dropped (the editor closed): the second time a
+  clip was on stage it dressed nobody (2026-12-22). The recorder now remembers each clip's collections by its tracks' order, and
+  the editor gives them back to a clip read again in the same run of the game.
+
+## Garments off the skeleton out of the picture
+
+- The game takes the garments off a person's skeleton when the person is not in the camera's picture, and for a moment
+  after the person first appears: `skel()` then counts one group, the body's. In a clip of 2026-12-22 (68 s, 122 tracks):
+  555 of 8,916 poses of people had the body only, in runs of one to five seconds, several people at once when the camera
+  turned away; a person back in the picture had them again within a frame (not streamed: detached). A pose of the body
+  only has nothing for the clothes, and on playback they stood on a body that sat or lay. The recorder keeps the garments
+  of the pose before for such a pose. Not held: the first poses of a person that appears without its garments yet.
+- Freezing, collision and warping made no difference to it or to the hair (seen in game, the dev commands afreeze,
+  acollide, awarp): the hair is not a matter of how the actor is held.
+
+## Loose things
+
+- Tracks of type 2: places only. Found by looking at the object pool ten times a second while a recording runs (a place moved
+  by 3 cm or more since the look before), written until still for a second; at most 64 a recording; what is within 1.5 m of a
+  person recorded is left out. On playback the thing itself is moved when it is still there (it is made a mission entity of
+  the mod's for the time, moved frozen, put back and given back after); else one is made by the create-object task.
+- The game's list of things that are something's (doors of buildings among them) is not read yet: a door of a shop swung by
+  the player was not moved on playback (seen in game, 2026-12-22).
+
+## Natives for replay (the report `researcheplay-natives.md`)
+
+- Every component lookup is of one shape (253 functions; the id at entity+0x9C, a table, `0xFFFF` = none) and can return
+  nothing; the caller must test it. Unchecked: FORCE_PED_AI_AND_ANIMATION_UPDATE, PLAY_ENTITY_SCRIPTED_ANIM (game+0x44F2DC5:
+  `or [rcx+0xE5A],4`), GET_VEHICLE_PED_IS_ENTERING, GET_SEAT_PED_IS_TRYING_TO_ENTER, IS_PED_ON_FOOT, IS_PED_GETTING_INTO_A_VEHICLE,
+  _DOOR_SYSTEM_CHECK_ACTION_FLAG. Safe on any ped: IS_PED_RUNNING / WALKING / SPRINTING / STILL, IS_PED_IN_ANY_VEHICLE,
+  IS_PED_IN_VEHICLE, IS_PED_SITTING_IN_ANY_VEHICLE, IS_PED_RAGDOLL, IS_PED_DEAD_OR_DYING (a byte table at game+0x7C331D8, no
+  component), GET_ENTITY_SPEED, GET_SEAT_PED_IS_USING (-1 driver, 0.. passenger, -3 not seated).
+- SET_PED_INTO_VEHICLE(ped, vehicle, seat): -1 the driver's seat, 0.. a passenger's, -2 the first free; nothing done when the
+  seat is taken. _WARP_PED_OUT_OF_VEHICLE (0x44C88ED01F49E127): instant, safe.
+- CLEAR_AREA(place, radius, u64 flags): flag 8 = the ambient vehicles of the sphere (not the player's, missions', the mod's;
+  game+0x1D17C90); flags 24/26 destroy the road-population chain of the whole map. NO_ROAD_POPULATION(true, true) is
+  DISABLE_AMBIENT_ROAD_POPULATION: script-scoped, and with the second flag it removes what the road population made.
+- Doors of the door system are objects (table game+0x7C22888, record +0x2C = the object's id, +0xEA the open amount): a door
+  that swings is a moved object, and goes by the loose things.
+- Cells: an entity is two, a Vector3 two (x,y | z), an int, bool or float one.
+
+## Particle effects (the report `docs\research\ptfx.md`)
+
+- Every effect the engine starts, from scripts' natives, weapons, impacts or explosions, ends in one function, "start this rule":
+  game+0xB6C9D0, `(rule*)`, called from 217 places (108 calls, 109 tail jumps). The rule is 0x10A0 bytes and complete only once the
+  function has run (the place in the world is made in it): the hook calls the original first and copies then (ptx.cpp).
+- In a rule: the effect's definition at +0 (the hash of its name at def+0x230; its class at def+0x50, -1 being the keyed family the
+  engine itself uses for most of what weapons make, which the natives start with a handle), the final place and turn at +0x210..+0x24F
+  (three rows of 16 bytes, then the place), the scale at +0x35C, the axis-invert bits at +0x388 (already applied to the rows), the seed
+  at +0x2A0, +0x400 = 1 on an entity or 2 at a place, and the entity's id (the one at +0xA0 of it) at +0x424.
+- The rules live in a pool of 511: the objects at game+0xA92EA38, the header at game+0xA92EA20 with the generation of each place (u16)
+  at +0, the bitmap of the free places at +0x400 and of the taken ones at +0x440 (0x7B8090 takes a place, 0x4E98420 makes a handle of
+  a rule). A rule is gone when its place is free or of another generation: so the recorder learns when a keyed effect ended.
+- The asset an effect is in: 4 x 64 places, registered at game+0x7BBBC00 less unregistered at game+0x7BBBC20; the hash of each name
+  at game+0x7BBBC40 (+8, 4 bytes a place), the asset at game+0x7BBC048 (+8, 8 bytes a place); the asset's +0x28 is its list of
+  effects, the sorted names at +0x20, the count (u16) at +0x28, the definitions at +0x30 (0x2983BD0, 0x55B39D0). Walked at most once
+  a second and kept by definition and name (ptx.cpp).
+- The natives, unnamed in the lists: USE_PARTICLE_FX_ASSET 3DCB22ED5EF24F80 lasts one start; REQUEST_NAMED_PTFX_ASSET
+  43F2B1700D4DCAC4 and HAS_NAMED_PTFX_ASSET_LOADED 6EC70A299A448D0D; at a place AEF262DAD70A4BA1 (the family that ends by itself:
+  nothing comes back) and 98DF1D7AC33CD18C (the keyed family: a handle), both (name, place, turn in radians, scale, invert x, y, z,
+  a cell that is not read, seed), 11 cells; REMOVE_PARTICLE_FX 863676D6BA6A670A (handle, false) sets the flag of the handle's record
+  (0x2985450); DOES_PARTICLE_FX_LOOPED_EXIST 9E1770D5622A500A (handle). Both start cores test what they get (0x108D5B0 the definition
+  and its class, 0x2984C40 the rule): an effect that is not found is not started, and nothing comes apart.
+- Not found: the order the natives' angles are read in (0x1180580 makes the turn of them, in lanes). Effects are played unturned, or
+  turned in the camera's order by `particle_turn`, to be told apart in game.
+- Blood is not an effect: APPLY_PED_BLOOD_DAMAGE_BY_ZONE 4D5D9DF525455468 feeds a state on the ped (its component +0x970..) and a
+  decal queue; the central "add a decal" function was not found.
+
+## What the object pool holds (a clip of 2026-12-23, read with `tools\clipinfo.py` and `tools\names.py`)
+
+- A vehicle's parts are objects of their own in the pool, going with it: five to eight to a car. Their models: litter and
+  things of the cabin (`prop_am_rub_litter_31a`, `prop_am_water_raine_bottle_01a`, `prop_am_energy_junkenergy_can_01a`,
+  `prop_am_snack_candy_bar_candybox_01a`), and pieces of the vehicle's own model (eight `shifter` objects where a van
+  exploded). Redemption Editor's research on the engine's family says the same of a wagon's wheels (`vehicles-pieces.md`).
+  Read as "moved" and made again as objects they were grey shells of cars, low-polygon, sinking: so a thing within 6.5 m of
+  a vehicle is no loose thing, and no place is kept of it.
+- An object of the pool rides with the gameplay camera: always 3 m behind and 1.5 m above the player, 6 m behind in a
+  vehicle, model `C6FA8AA85ABC6724` (in no name list). Adopted by the clip, frozen and moved along, it took the player's
+  body out of sight for the whole clip (the player "was not drawn"; the game's own answer to his visibility was not asked
+  then, so the mod asks it every half second now and shows him again).
+- A thing's model: `GET_ENTITY_MODEL`, as the dev command `obj` had shown. The hash at the draw handler is not an object's.
+- Bodies without a skeleton are animals: squirrels, a rabbit, birds, a turtle and a snake were among the twenty-four
+  "people", nine of them with nothing to pose them. Left after twenty asks.
+
+## Particle effects: what a start is told of the asset
+
+- 0x29E84E0 tests the asset hash for zero only. With zero it asks for the asset bound to the calling script (0x405A270) and,
+  with none, starts nothing; with any other value the effect is looked up by its name in every asset loaded. A clip whose
+  assets were all read as 0 (the registry's two arrays are the engine's own at game+0x7BBBC40 and game+0x7BBC048, not
+  pointers to arrays) lost every effect that way. `core` (joaat `C27BFEA1`) is always loaded (Kerosene's research, in game).
+- The start with a handle (0x2985040) gives 0 only when the game has no script slot, or when the rule could not be made
+  (the effect not found); otherwise the slot's id, after starting it.
+- The looped family's rules are made for a key `{0x1ffff, 0x10000000, slot}`: each start its own.
+
+## The street's own people
+
+- `IS_ENTITY_A_MISSION_ENTITY` is true of ordinary traffic and passers-by in this game (Kerosene's research, in game, and
+  the clip of 2026-12-23 "kept" four of them): what tells a scene's cast is `GET_ENTITY_POPULATION_TYPE` (0x492847A4521D779D),
+  1 to 5 the random kinds, 7 a mission's. `CLEAR_AREA` is not asked while the player sits in a vehicle.
+
+## Names of hashes
+
+- Models are known by the low 64 bits of MurmurHash3 x64 128 (seed 0) of the lower-case name, names by joaat:
+  `player_story000_01` (Jason) `FBF1DAE41545B75D`, `shifter` `72B512241F9BB986`, `iota`, `coach`, `bobcatxl`,
+  `reclaimer`. `tools\names.py` looks a hash up in the Vice Viewer VI name list (about a million names; not every object
+  model is in it, and no effect name is). Sources read for this: Kerosene's research hub (kerosene.gg/research: hashes,
+  peds, the Sandbox's particle natives, traffic and clearing the area, the camera), the Vice Hook line's `vicerpf` for the
+  game's archives (RPF9), and Redemption Editor's research notes (puppets, animate-as-visible, vehicle pieces).
+
+## A clip of 2026-12-23, second test (builds 17 and 18)
+
+- Effects: the assets are found now (`core`, `B7B61ED2`, `48F634AD`, `3E273E61`...), 596 of the keyed family played with a handle,
+  539 of them let go of again at their recorded end. The handles are few (128 script slots): in a fight they ran out within a
+  second, so the ended ones are let go of as soon as `DOES_PARTICLE_FX_LOOPED_EXIST` says the game has none of them.
+- Animals: 135 times "left out: no skeleton in 20 asks"; the same ones came back every ten seconds, so thirty now.
+- A man who got into a car (person 8, vehicle 25): seated by `SET_PED_INTO_VEHICLE` and then "gone while the car drove on".
+  The vehicle is placed by the recording, frozen, by the matrix setter; whether its seats carry a body along with that is
+  not known. The body is placed by the recording too now, and the log tells how far it was found from where it belongs.
+- The player after the editor: the freeze is a count. Each staging froze him once more in `hold()` and nothing took it off
+  until the landing, which lets go twice: after three stagings one stayed ("frozen 1" at every step, "did not move"). `let()`
+  takes hold's off for him, and the landing lets go until the game says he is not frozen.
+- Weapons of stand-ins: a give the game does not finish was asked for again at once, a task that never ended every thirty
+  seconds (35 in half an hour). One refusal is enough for a stand-in now, and a task given up on is watched until it ends
+  and let go then. The player's weapon is asked for in his hand again when the game has put it away.
+- Not recorded yet (seen in this test): damage to vehicles (a stand-in's mod parts are restored only in part: "could not be
+  restored in full (30 parts)"), bullet decals, blood, faces, projectiles in flight (a thrown grenade), the state of things
+  knocked over before the clip; the recorded camera is not attached to the vehicle it followed (the car trembles in it).
+
+## The turn of an effect (the dev command `ptxeuler`, in game 2026-12-23)
+
+- 0x1180580(rule, float3* angles in radians) writes three vectors at rule+0x1D0. Asked with one angle at a time and with all
+  three, they are the columns of Rz(z) · Rx(x) · Ry(y): the first angle turns about X (pitch), the second about Y (roll), the
+  third about Z (yaw), and the turns are applied to a body as roll, then pitch, then yaw. That is the camera's order
+  (`quatFromEuler`), so `eulerFromQuat(quatFromBasis(right, forward, up))` of the vectors a rule keeps at +0x210 gives the
+  angles back: eight turns of the probe, three decimals, no difference.
+- A person seated by `SET_PED_INTO_VEHICLE` in a vehicle that the matrix setter places is left where the seat took it: 28.7 m
+  and 11.2 m behind where the recording had it (the same clip), and not drawn where the car drives. The vehicle is placed by
+  `SET_ENTITY_COORDS_NO_OFFSET` from then on, the game's own command, which is what carries a seated body along (unverified
+  in game at the time of writing).
+- A stand-in's pistol: the task of `VI_GIVE_ITEM_TO_PED_ASYNC` never ends (four stand-ins, every one), so the synchronous
+  `_GIVE_WEAPON_COLLECTION_TO_PED(ped, weapon, joaat "loadout")` is asked first (Kerosene arms its spawned bodyguards with that
+  native's collections; with one weapon's hash it is a try).
+- The world's traffic drove through a paused clip (an old one): the handles of the hidden ones are looked over now, since a
+  handle is a record of the script thread that made it.
+
+## The detail of a body (LOD)
+
+- `SET_ENTITY_LOD_DIST` is the distance of being culled only: it writes the u16 at `entity+0x88`, and nothing of it reaches
+  the detail (seen in game, 2026-12-22/23; `fn 0xF0F10` in the image). The detail is the **animation LOD: a byte on one
+  component of the body's record** (0 the best ... 4 none): the record of a thing by the id at `+0x9C` (`game+0x4D9FA40`),
+  the component of the type `dword [game+0xABBE8D0]` in it (six slots a type may sit in at `+0x18 + type*6`, the first
+  taken one; the pointer at `+0xA0 + slot*8`), its LOD at `+0x98`, the LOD handed to the rest at `+0x11C`, a state at
+  `+0xA4`, a category at `+0xE8`, flags at `+0x12` and `+0x119`. The getter `game+0x4F97B70(record, &lod)` has seventy
+  consumers (the face among them), and the job of the expressions reads the byte itself.
+- The engine measures from the position at `game+0xA02CF70` (`game+0x4F2B0E0(&float4)` unpacks it), not from the player;
+  the face gives up beyond 40 m of it. When the LOD changes, the component's handler (`game+0x2B97830`, code 8) writes
+  `+0x11C`, tells the other components (events 0xD, 0xE) and calls `game+0x6F6AD0(skeleton's owner, lod)`, which keeps the
+  skeleton's own byte at `+0x1DF` and rebuilds its transforms.
+- The mod holds the byte at 0 every tick for the people on stage (`[playback] actor_lod_hold 1`, `lod.cpp`) and for the people
+  recorded (`[recording] record_lod_hold 1`), and calls `0x6F6AD0` itself when the engine had put another LOD there. With
+  `[playback] lod_hook 1` the getter is made to answer 0 for their records too. `lodhold 0|1`, `lodhook 0|1`, `lodwatch n`
+  among the dev commands; `lodwatch` logs, as it changes, the LOD of the n people nearest the viewer, the state and category
+  bytes, how many frames ago the engine saw each (`game+0x4EDC640(record)`, `+0x2C` against the frame counter at
+  `game+0xABBEEF40`) and the visible byte `entity+0xB8`. What was not read in the image: who writes the byte from what
+  distance; `lodwatch` tells in game.
+- Seen in game with build 21 (2026-12-23): the engine **puts its own LOD back every frame after the mod's tick** (129 times in
+  four minutes with a clip on stage), so a byte written from the tick is not what the job of the expressions reads; the faces
+  looked a little better, the hair and the cloth were as before. Two faults of the build, both gone in 22: the engine's call
+  that hands the LOD to the skeleton (`0x6F6AD0`), made from the tick thread, stood against the animation jobs and the game
+  stood still as a clip came on stage (now off: `lod_skeleton`, `lodskel`); and `lodwatch` read bodies whose components were
+  moving and faulted on every tick until the mod stopped (now every read is under a guard). Holding the LOD of all the people
+  recorded (150 and more) is off too (`record_lod_hold 0`): the world around came out in low detail after such a recording.
+  Not tried yet: `lodhook 1` (the getter made to answer 0), which never reached the mod in that game.
+- Build 22 in game (2026-12-23): no faults, no standstill; with `lodhook 1` on for a whole clip (the getter answered 0 for every
+  person held) **the hair and the cloth were as before**: the LOD is not what stops them. So the detail is one thing (it helped
+  the faces a little), and the hair and cloth of a stand-in are another. Known: the player, held the same way (frozen, placed
+  every frame, skeleton overridden), keeps his clothes and hair right; street people's stand-ins do not; with `afreeze 0` the
+  clothes were right once. Candidates, to tell apart in game: the stand-in made and dressed at run time; the street person's
+  cloth worked out from the body's physics (a frozen body gives it no motion); garments that have no counterpart in the
+  recording (`nopose`, `gbind`, `afreeze 0` with `acollide 1` and `avel 1`, and a look at a person "still here" beside a stand-in).
+
+## The world's time and the hair and cloth
+
+- **The cause of the hair and cloth that stayed where they were (seen in game, 2026-12-23):** while the editor is open the
+  mod used to slow the world's time to a thousandth (`still(0.001)`), on pause and in the idle editor. The bodies were placed
+  and posed by the recording all the same, but the hair, the cloth and the springs are worked out from the game's time, and
+  with it standing they did not follow: the hair was left where the head had been, a shirt hung from the body to the ground
+  ("catching up with the head a few times a second"). It hit the player as much as the stand-ins, which was the tell. The
+  detail (LOD) was not it: with the getter made to answer 0 for every person held the hair and the cloth were as before.
+- Now the world's time goes on (`[playback] live_time 1`) and the living world is kept out of the clip as Redemption Editor
+  keeps it out (`docs\architecture.md` there: "live people, vehicles and story characters are removed, new spawns are denied"):
+  the densities of the frame at 0 (as before), and twice a second while a clip is on stage the street's own people and vehicles
+  of the sphere are deleted (`clearWorld(true)`; the actors', the player's and missions' kept; never what the player sits in).
+  Seen in game the same day: a clip on pause, the man of the user's picture with his shirt on his body.
+- With `live_time 0` all is as it was (the creep). `frozen_world` keeps its meaning for a clip that plays.
+- Still open: people in the seats of the clip's vehicles not drawn until they get out (`vlod <multiplier>` tries
+  `SET_VEHICLE_LOD_MULTIPLIER` on them); people who get into a vehicle in the clip gone from then on; the physics of loose
+  objects not captured; what a clip of spawned things (Menyoo's) becomes.
+- **"Two bodies at once" (the user saw it in game, 2026-12-23: on pause the body stood in the clip's pose while its cloth and
+  hair played the idle animation, "a friend who is a suit"):** the engine poses the same bones once more into copies (the
+  animation director's own frame among them: `0x4830690`, `0x4DA4D50`, `0x35B6940` and the other callers of `0x4DA5670` build a
+  frame from the skeleton and call the pose routine on it), and hair, lashes and cloth are worked out from those. The hook
+  knew a body only by the skeleton the slot follows, so the copies got the engine's own channels, the idle animation of a
+  stand-in (and the player's own animation on him). The first argument of such an evaluation holds the same groups' bone data:
+  now a replaying slot is found by them too (`findKindred`, `[playback] pose_copies 1`, `pcopies`), and the recording's pose
+  goes into every evaluation of the body's bones. Never into a capture: a copy is only played into.
+- Seen in game, 2026-12-23 (`lodwatch`, build 27/28, a clip on pause): people 33 to 40 m from the engine's viewer (`game+0xA02CF70`,
+  unpacked by hand: the engine's own unpack at `0x4F2B0E0` faulted when called) are at **LOD 3** ("handed" 3), and the engine
+  puts that back after the mod's tick every frame. With `ptrace` the same day: the bones of the held bodies are evaluated by the
+  pose job only ~350 to 530 times a second for all of them (some ten times a second a body, not every frame), the copy job
+  (`0x48ADB00`) runs ~7,000 times a second. So the pipeline of a held body runs at a LOD's low rate: the "catching up" of cloth
+  and hair. Making the LOD 0 where the engine hands it to the skeleton (`0x6F6AD0`, hooked in build 28) changed nothing for
+  those people: their "handed" byte still turns 3 by another way, and the skeleton's owner the report named (`[component of
+  `game+0x99A9FE8` + 0x18]`) is not there for them. Not found yet: the instruction that writes the LOD byte each frame.
+- `lodwatch` faulted on every tick in build 21 for two reasons, both gone: the viewer's function, and the skeleton's owner read
+  without a guard.
+- **Where the LOD comes from (a hardware breakpoint on the byte, in game, 2026-12-23; `lodw` is off since: the breakpoint on
+  every thread took the game down twice):** almost everything that touches `comp+0x98` reads it. The one writer is the copying
+  of a body's "detail" state into its animation component, `game+0x55B53D0(src, mask, dst)` (`dst+0x78` is the LOD byte with
+  three more), called from `game+0x10E4630` at `+0x9C6` about nine times a second. The engine keeps the computed LOD apart and
+  puts it into the component there. MinHook makes no trampoline for a function that starts with AVX instructions
+  (`MH_ERROR_UNSUPPORTED_FUNCTION`), so the five bytes of that `call` are rewritten to go through the mod (`redirectCall` in
+  lod.cpp: the code page opened for writing for a moment under a guard, the other threads standing still; a fault in that writing
+  once left them standing still and took the game down), and the mod calls the callee itself and puts the LOD of a body held
+  back to 0 right after. Seen in game the same day: people 33 to 40 m from the viewer at `LOD 0 (handed 0)`, no rewrite by the
+  engine any more. What it did not change: the bones of the held bodies are still evaluated about ten times a second each
+  (in the editor's free camera, which looks away from them); the copies that read a held body's bones became far fewer.
+- Asking the engine to update a body's animation every tick (`force_update`, off): `game+0x58AE6E0(animComponent)` is the
+  request FORCE_PED_AI_AND_ANIMATION_UPDATE makes, and `game+0x4FA1860(id)` the component (null-checked here). Through
+  `game+0x4E7C6D0`, which takes more than the component, it took the game down at once. On: no fault, the frame rate the same,
+  and in the free camera no more evaluations a second. Not tried in the picture.
+- `tools\decompile.py` and `x.py` have a corpus now to grep beside them: `gta-6-decompile` (q8j-dev), the C of every function of
+  this very executable (its SHA-256 starts `e95020b2fa4a721d`), 978 MB in the research folder; function names are placeholders
+  and the paths of its translation units are guesses.
+- **The state and the categories of a body (seen in game, 2026-12-23, `lodwatch`):** a person near the viewer in free roam has
+  `LOD 0, state 0, category 07`; the people of a clip on stage had `LOD 3, state 4, category 00` (`comp+0xA4` the state,
+  `comp+0xE8` the categories). The job of the expressions lets one run only with a category bit set and its state bit: with
+  category 00 no expression runs at all, no hair, no cloth, no face, and their bones stay as the model rests. Since build 37 the
+  held bodies get `state 0, category 07` with the LOD, in the same hook after the engine's copying and from the tick; the log
+  then shows them as a body near the viewer. What the eye sees of it: not yet reported.
+- The copies that draw a body from read from a ring of buffers of its own (0xD60 bytes a body of 107 bones), not from the bone
+  array the mod keeps; `[skeleton]` itself moves over such buffers from frame to frame. The mod's `arr` is stale after a frame.
+  Not gone into: which pass fills which of them.
+- The sweep of the street's life: 450 m round the clip now (it was the radius of the config + 20): cars in low detail drove
+  through the picture from beyond it.
+- In the sessions launched from the console the player and the people in the picture are not drawn (hair is), and the log
+  shows `visible byte 0` on them. The user sees the same builds drawn when he starts the game himself, and a minimized window
+  changes nothing there; the launcher gives the game the same `series-s` profile. The cause is not known. Until it is, what is
+  measured in such a session is not what the user's game does: his eye decides.
+- **Not settled, and the fork of the whole matter (2026-12-23, evening):** is the hair and the cloth of a held body broken by what the
+  mod writes into its bones, or by how the body is held (frozen, without collision, placed every frame, its tasks cleared)?
+  Never told apart in game. Three looks tell it: `nopose 1` (nothing written: do hair and cloth look right on a body that
+  plays its own idle?); with that, `afreeze 0`, `acollide 1`, `avel 1`; then `nopose 0`. What was found meanwhile: no body is
+  doubled (`dupes`); the engine's second evaluation of a pose (`game+0x48AB040`, hooked in build 41) does not run for the
+  people of a clip; a page guard showed the buffers the drawing copies read from filled by `game+0x55D45C0` (a conversion by
+  a table, called from the job `game+0x48AB550`) and by the copy job. Build 43 leaves the bones the recording's animation
+  left alone (about 200 of 870: `keep_default 1`, `kdef`) to the engine instead of making their channels "unset".
+  The sweep takes every vehicle and person of the street within reach whatever kind they name (`sweep_all 1`): those that drove
+  through the picture named another than 1 to 5. `mark <0|1>` turns every garment's bones one way, to see what follows them.
+- **Ruled out in game by the user (2026-12-23, build 43, the log confirms the commands took: 63 actors unfrozen, collision on,
+  velocity told):** the pose override (`nopose 1`), freezing, collision, the velocity: with none, with all, the hair and the
+  cloth of a held body are as before. Also seen to change nothing: LOD 0, state 0, category 7, the visibility stamps, ragdoll
+  allowed (build 44), the time of the world. A part of a lying man's trousers stands beside him and moves as a standing body's
+  do. **A woman the player had beaten in the clip shot at him in the editor**: the people of a clip are not puppets, their
+  brains live: `hold()` cleared the tasks of those in a vehicle only, once, and blocked events once.
+- Build 46: the brain of a person on stage is stopped as Redemption Editor's puppets have none: `CLEAR_PED_TASKS_IMMEDIATELY`
+  (`CLEAR_TASKS_NOW`) at the hold, and a sixth of the people looked at a tick (`IS_PED_SHOOTING`, `IS_PED_RUNNING_MELEE_TASK`,
+  `IS_PED_IN_COMBAT` with no target, `IS_PED_RUNNING`, `IS_PED_WALKING`, `IS_PED_IN_WRITHE`): one found at work has its tasks
+  cleared and its events blocked again (`actor_inert 1`, `ainert`, `brains` for the count). In a clip without a fight the
+  count stayed 0; what the eye sees where brains did work: not yet reported.
+- `aplace 0` (`actor_place 0`): the people of the clip are not placed by the recording at all (the pose goes on): the test of
+  "the engine takes the placing for a teleport each tick and resets cloth and hair every time". Not yet looked at.
+- Made and taken back the same day: `keep_default 1` (the bones the recording left alone given to the engine) drew stretched
+  flickering textures; a placing only once in half a second for a standing body (a mistake of the moment, bodies would move in
+  jerks).
+- The agent's own rule now lives in `C:\Users\kreux\.config\opencode\instructions-rockstar-editor.md` (as the user asked):
+  Redemption Editor and the other sources first, one hypothesis a build, the user's eye the judge.
+- **Seen in a picture of the editor (2026-12-23, the test `lift 3`: the recorded pose raised 3 m at the root bone):** the shirts,
+  the arms and the heads of two men went up with the pose the mod writes; **their trousers and shoes stayed on the ground**,
+  the trousers stretched between. So a garment is drawn from another copy of the body\'s pose than the skin is, and that copy
+  does not get what the mod writes into the frame. With the brain of the stand-in alive and its own idle going on under the
+  recorded pose (and `aplace 0`, `nopose 1`, unfrozen: all "no change" by the user), that copy is fed by the stand-in\'s own
+  animation. A puppet of Redemption Editor has no animation of its own: nothing rewrites the frame, and the pose written
+  stays for everything that reads it.
+- Build 49: the people of a clip play no animation of their own (`SET_PED_CAN_PLAY_AMBIENT_ANIMS` and
+  `SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS` off at the hold and twice a second; `actor_no_idle 1`, `aidle 0|1`). Both natives
+  bound, no fault in the mod\'s session; what the eye sees: not yet reported.
+- The test `lift <m>` (the root bone raised) is off by default: it was left at 3 m in one session of the mod\'s, which is the
+  picture of the men standing in the air.
+
+## The early write, and why it took the game down (builds 50 to 58, 2026-12-23)
+
+- **The thought (Modmee's, on Kerosene's page on the body shape):** the change has to reach the frame before the jobs read it, not inside
+  the pose routine only: "two more hooks of the same kind (the copy job `0x048ADB00`, the pose job `0x048AB3F0`) carry the lift into the
+  copies hair, lashes and cloth are worked out from". Kerosene's own hook there runs the game's code first and puts its change on top
+  afterwards ("bone offsets go on top of the game's pose, and the skeleton's object-space transforms are rebuilt (`0x04DA4DB0`)"); from the
+  pose job it only reads the frame's pointer and its table out of the registers at the call (`0x048AB43B`).
+- **How a pass of a skeleton is built (the image; `ins.py` in the research folder's `tools` gives the instructions by RVA):** the scheduler `game+0x48B4840(task)`
+  keeps a context on its stack (`0x55A2BB0` starts it: `+0x20` the body, the task's `+0x20`; `+0x28` its entity, the body's `+0x98`; `+0x30`
+  the skeleton, the entity's `+8`), and calls the enqueuer of the copy jobs (`0x48ADBA0`) before that of the pose job (`0x48AA100`).
+  - The frames of a pass are cut from a pool in one block (`0x4E7D5F0`), each `skeleton+0x34` bytes (`0x55D4450`: the offsets of the first
+    eight of them), and the block goes back once the pass is done.
+  - The copy job: the destination `+0x28`, the source `+0x30`, a table of pairs source > destination `+0x38` (a count, then 8 u16 an entry:
+    four pairs; then one more count, of four pairs of single floats), "the whole buffer" `+0x40`, "filled first" `+0x48`, the size `+0x50`,
+    and the pointer its timing goes to `+0x58`. It calls `0x4F180A0`, which copies whole or by the pairs. Put on by `0x48ADE40`,
+    `0x48AEAA0`, `0x715F0`, `0x5C400`, `0x668B0`.
+  - The pose job: the frame `+0x28`, the skeleton `+0x30`, the table `+0x38`, its timing `+0x40`; it calls the pose routine at `0x48AB43B`.
+    Put on by `0x48AA630` only, which takes the second evaluation (`0x48AB040`) for it when the component's `+0x71` is set.
+  - A job names its body by the pointer its timing goes to, less 0xB0: the body the scheduler was called for.
+- **Seven builds went down, and why (larp's `D:\Games\GTA\data952987A\crashes.log`: a report a run, with the registers and the
+  stack):** the early write of builds 50 to 56 went through frame addresses remembered from earlier evaluations for half a second. Those
+  are pool memory, cut again for the next pass or for the engine's job structures, and the write put a body's pose over them. The pose
+  job read its skeleton (`+0x30`) as `0x3f79986cbe639ade`, two floats, and the pose routine went down at `+0x49` (`mov eax, [rcx+0x14]`);
+  a copy job read its timing pointer as floats and went down at `+0x2E` (`mov cl, [rax+0xC]`); a pose job once at `+0x1E` the same way.
+  Windows' own log has nothing of these. So it was never the engine minding the moment or the content: "the rest pose instead of the
+  marker" and "the fresh table" were shots in the dark, each built and run.
+- Build 57's hook on the scheduler (`earlysch`) was never run in game: it looked for the skeleton at the body's `+0x60` (it is the entity's
+  `+8`, the entity being the body's `+0x98`), and would have written through the remembered frames all the same. Gone in 58.
+- **Build 58:** a job's own frame, skeleton and table are exact for each other, and only those are written through.
+  - The pose job's hook notes, for the body it finds (by the skeleton, or by the groups' bone data as the second evaluation's hook does),
+    the frame and the table as a pair behind a count, the size of a frame (`skeleton+0x34`), and the record by which a job names its body.
+    `earlyp 1`: the recording goes into that frame before the job runs, written as the routine's hook writes it (`eraw 0`: the marker for
+    "unset" instead of the rest pose).
+  - The copy job's hook finds the body by the record its timing goes to; when its source is the very frame of the body's pose job and
+    its size is a frame's, `earlyc 1` writes the recording into the source first, and the copy carries it on.
+  - `jtrace <n>`: the next n jobs of the bodies held go into the log, a line a job (a pose: skeleton, frame, table, a frame's size, the
+    body's record; a copy: destination, source, which of them is the pose frame, the table with its first pairs, the size). `jtrace` alone
+    counts them. What it is to tell: whether the copies hair, lashes and cloth are worked out from are made from the pose job's frame
+    (after it, or before it) or from another buffer; `earlyc` can be worth something in the first case only.
+  - The three are off by default, and nothing of them has been seen in game yet.
+  - The same build applies `nopose 1` to people: until 49 the test looked at vehicles and loose things only (`testNoPose && tr.type`,
+    people are type 0), so "nopose: no change" of build 43 said nothing of the pose override. To be looked at again.
+
+- **Seen in game by the user (2026-12-23, build 58):** `earlyp 1` (the recording into the pose job's frame before the job) changed nothing;
+  `earlyc 1` as it was never wrote (it took a frame's size from `skeleton+0x34` of the pose job's skeleton, and there lies no size: the
+  trace shows 0, 9, 10, 1933016223 there). **`nopose 1`, which reaches the people since build 50: they took an idle pose and animation
+  and looped in it, and the clothes and the hair were in their place at once** (they could not turn or move: nothing placed a pose).
+  `nopose 0`: the bodies went back to their recordings, the hair and part of the clothes stayed in the idle. So a body is held well
+  enough (frozen, without collision, placed every tick, its brain stopped): what breaks the hair and the cloth is what the mod writes
+  into the bones. "The pose override: ruled out" of build 43 is void, it never reached a person.
+- **The job trace (`jtrace 40000`: 7109 passes of 31 bodies, 82 s; `jtrace.py` and `jpass.py` in the research folder's
+  `research2\work\cloth`):** every pass of a body is built the same way. A whole copy fills the pass's pose frame from one buffer of
+  the body (7048); one whole copy is made out of that frame back into the same buffer (7047) and one more into another of the body's
+  buffers (6506); then the pose job poses the frame (7109); then a part of the frame is copied out by a table (7104: the first four
+  channels and a block of 44). Other whole copies go between the body's other buffers. So the copies are made out of the pose frame
+  before the pose job: what the mod writes into the frame inside the job never reaches them, and they carry the stand-in's own
+  animation. That is Modmee's finding ("the copy job and the pose job carry the lift into the copies hair, lashes and cloth are
+  worked out from").
+- **Build 59 (`earlyc 1`, off by default):** the copy job's hook knows a body by the record its timing goes to and a pass by its
+  shape: the whole copy from the body's "filled from" buffer is the fill (its destination is the pass's pose frame, its size a frame's),
+  every copy whose source is that frame is made out of the pose frame. The recording goes into the frame once the fill is done (after
+  the original copy: both copies out of the frame see it whole, whether they run one after the other or together), and again before
+  each copy out of the frame; the pose job writes it a last time. Written only through a copy job's own source or destination and the
+  pose job's own skeleton and table of the same body (a pair behind a count). Where the recording has nothing for a bone such a copy
+  keeps what the engine has (`eraw 2`, the default; 1 the rest pose, 0 the marker). The pose job finds the fill of its pass among the
+  last eight whole copies of the body and learns the buffer from it. To look at with it: `kdef 1` (the bones the recording left alone
+  given to the engine in the pose job's write too), which drew stretched clothes in 43 when the copies still held the idle. Nothing
+  of it seen in game yet.
+- ScriptHook VI 0.8.1 (the user brought `D:\Games\GTA\scripthook`): a script host (a tick hook, a post-physics hook, natives, an
+  overlay); none of the pose, copy and job addresses are in its DLL. Nothing for the cloth and hair there.
+
+- **Seen in game by the user (2026-12-23, build 59, `earlyc 1`): the hair and the clothes sit as they should, eight parts in ten.** What
+  is left: a blinking, people and their hair and clothes taking the idle state for a split second, at random, and stretched polygons when
+  the camera turns. `kdef 1` and `eraw 0` after it: nothing more to the eye. The log of the run: of 182,344 passes the fill was known as
+  it ran in 165,167 (nine in a hundred were not); of 309,148 copies made out of the pose frame before the pose job 228,733 were written
+  and 80,415 passed by (bodies not replaying: actors out of the picture at the time, or seated by the game: 5 of 31 in the trace).
+- **Why a fill was not known (`jpass2.py`, then `jsim.py`, which runs the hook's logic again over the trace):** the buffer a body's pose
+  frame is filled from is not for good. In the trace every body changed it at the same moments (186 fills from one buffer, then 5 from
+  another, then 71 from a third), and build 59 knew a fill by that buffer alone, so every change cost a pass, and its copies out of the
+  frame with it. With a copy known by the pass instead (its source was written by a whole copy of the body since the body's last pose
+  job) the same trace has 63 copies not known in 13,556, all but one in the first pass of each body, where no table is known yet.
+- **Build 60 (`earlyc`, on by default: seen to help in game):** a copy is known as made out of the pose frame four ways: the fill named
+  the frame (a whole copy out of the buffer the pass before was filled from); the source is the last pose frame and as large as a frame;
+  the source was written by a whole copy of the body since its last pose job. The pose job, which knows its frame for certain, finds the
+  fill of its pass among the whole copies since its last run (and so the buffer of the next pass) and counts the copies made out of the
+  frame that were not known as they ran: `jtrace` says "not known as they ran", which is to stay near 0 in game if the blinking is gone.
+  If the blinking stays with it at 0: the other whole copies of a pass (a scratch frame filled from the body's second buffer) and the
+  part copied out after the pose are what is left to look at. Nothing of build 60 seen in game yet.
+
+- **Seen in game by the user (2026-12-23, build 60): the blinking is gone, ninetynine in a hundred.** Left: harsh stretched polygons every
+  time the camera turns, once up to the game going down (no report of it: neither larp's crashes.log nor Windows' has the run), and a
+  new fault: a man's belly and forearms through his T-shirt (not that man only). The trace of 60 (60,000 jobs in 13 s, the camera
+  turning): of 20,145 whole copies made out of pose frames 87 were not known as they ran (the first pass of a body, and a changed
+  buffer); the buffer a body is filled from changes every pass while the camera turns; most bodies keep one table and one size.
+- **The cause of the harsh artifacts and, most likely, of the crash: the pose job's hook knew a body by its bones too** (the spare way
+  of the second evaluation's hook, `findKindred`: as many groups of the same sizes, and the address of a frame the body's pose frame
+  had). Frames are pooled: in those 13 s it gave 40 pose jobs of other skeletons (other tables, other records of a body) to three
+  bodies: slot 50 32 times (19 skeletons), slot 29 6 (7 skeletons, frames of 1600 to 2432 bytes), slot 4 2. Each such job put the
+  other body's table and record into the slot: the copies of the body were then written by a table of another frame (stretched
+  polygons), and with a table of a larger frame past the end of a smaller one (the crash, by all appearances: memory spoiled, no
+  exception). Nothing of this was written by the routine's hook, which is why the builds before 59 had no such artifacts.
+- **The belly through the shirt:** a bone of a garment the recording has no counterpart for is posed by the routine as the model
+  rests (the marker), but in the copies out of the frame it kept what the engine had (`eraw 2`), the stand-in's own animation: the
+  shirt hung from a body in another pose. Build 61: such a bone takes the rest pose in a copy out of the frame, as the routine poses it;
+  a bone the recording has but left alone keeps what the engine has (a simulation drives it), unless `eraw 1`.
+- **Build 61:** the pose job's hook takes the body's own pose jobs only (`find(st)`), and `findKindred` knows a body by the addresses
+  of its groups' bone data only (by the frame's address no more, in the routine's hook and the second evaluation's too). The table
+  goes with the bytes of the frame it is for (the fill of the pass, found at the pose job): a copy is written only when its frame is
+  as large and its skeleton is the one the slot follows. `jtrace` counts the copies passed by each way (the frame of another size than
+  the table's, no table yet, the body not replaying), and the log says once a second when a body's table gives way to another.
+  Nothing of build 61 seen in game yet.
+
+- **Seen in game by the user (2026-12-23, build 61): nothing changed.** The stretched polygons come with every turn of the camera as
+  before; `eraw 1` and `eraw 2` do nothing for the skin through the clothes. The counters of the run are clean: of 210,223 whole copies
+  made out of pose frames 188,488 were written, 276 were not known as they ran (one in a thousand), none passed by a frame of another
+  size, none for want of a table, 21,735 with the body not replaying. So the artifacts are neither copies missed nor a foreign table.
+- What the log of 61 shows: **a body's table gives way to another at times** (slot 9 four times in a minute between two tables of a frame of
+  6,656 bytes; slot 12 between two of 5,952 and later to one of 3,824; twenty switches said in two and a half minutes, at most one a
+  second by the log's own limit), which is when its detail changes. In the pass of a switch the copies out of the frame were written
+  by the table of the pass before: some channels as the body will not read them, some left with the engine's own values.
+- **Build 62:** (1) the commit: the pose job, which knows its frame and its table for certain, writes the recording again into the
+  destination of every whole copy the pass made out of the frame, as large as the frame; (2) the test `tfill` (off): the copies are
+  written by every channel a bone of the skeleton was read from of late (kept by the slot per frame size), not by the last table
+  alone; (3) after every whole copy made out of a pose frame the copy is looked at: a float that is no number and no marker, or larger
+  than 10,000, is logged with its place (what the stretched polygons come from is to show itself so); (4) when a table gives way, the
+  first eight switches say how the two differ, bone by bone: alike, left by the new one, taken up by it, moved. Nothing of it seen in
+  game yet.
+- **The faces (FACE.md, read again):** facial animation is not in the skeleton the mod overrides. A facial component (ped-table
+  sub-index 0x1B, `game+0x50BCCA0([ped+0x9C])`, a face object at `c+0x98` with the playing clips at `c+0x120`, `c+0x138`, the dict at
+  `c+0xF4`) and a facial director (sub-index 0x1C, `game+0x51DC340(entity)`, idle clip at `x+0x340`, timers `x+0x310`, `x+0x314`) feed
+  the expression pass (`game+0x2BB3E70`), which lays the face over the posed skeleton; the mod records inside the pose routine, before
+  that pass. The facial functions ask the ped's LOD through the getter `game+0x4F97B70` and the director gives up beyond 40 m of the
+  viewer (`game+0xA02CF70`): stone faces and soapy faces are that gate and the stand-in's own idle face, which has no clip of the
+  recording in it. The way is FACE.md's: record the clips the game feeds a face (and their dict), play them on the stand-in
+  (`PLAY_FACIAL_ANIM`, the director's start `game+0x434EB0`), with the LOD kept at 0. A feature of its own; not begun.
+- **The skin through the shirt** is not the unset bones of the copies (`eraw`). Not known yet: whether the shirt's own cloth
+  simulation is worked out at all for a body held (the expressions job gates springs, fit, hair and lashes by the component's LOD,
+  category and state; the vertex cloth has a gate of its own, not found).
+
+- **Seen in game by the user (2026-12-23, build 62): the artifacts and a rare twitch of the clothes and the hair stay; `tfill 1` does
+  nothing for them; `lodhook 1`: the faces perhaps more detailed (not compared before).** The skin through the clothes stays.
+- What the log of 62 told:
+  - **Two tables of one body are two layouts.** Of a body with a frame of 5,952 bytes, two tables had of 313 bones' channels read in
+    both: 2 alike, 156 left by the new one, 23 taken up by it, 332 moved (another body: 2, 180, 35, 427). So in the pass in which a
+    body's table gives way, the copies out of its frame were written by a table of another layout: the recording scattered over other
+    bones' channels (the commit of build 62 put it right a moment later, in its place). 122 switches in three minutes over about sixty
+    bodies, and many at once when the camera turns (the detail of many bodies changes together). `tfill` wrote by stale channels of
+    such layouts: worse than nothing.
+  - The look for values that are no number was no look: 171,941 of 181,558 copies "held" one. A frame's last channels carry service
+    words (0x4F97DE8B near the end of a 3,632-byte frame, in every body of that kind), and the player's frame has a 0xFFC00000 of the
+    engine's own. Gone.
+- **Where the table of a pass comes from (the image):** the pose job's table is `*(body + 0x88) + 0x20` (`0x5089470` gives body + 0x88),
+    and before the pose job is made its enqueuer has the body's frame signature made again when the animation component holds a new
+    state (`*(*(body + 0x98) + 0x80)` and its `+0x40` both there: `0x4E2ABB0` then writes body + 0x88). The copy jobs are put on just
+    before that.
+- **Build 63:** the copy job's hook reads the body's table itself (`*(body + 0x88) + 0x20`), after a short wait if the signature is
+  still to be made again, and takes it only if every posed bone's channel lies in the frame; with it the copies are written by the
+  table of the pass, not of the pass before. The commit stays. `jtrace` counts the copies met while the signature was to be made
+  again, those written by a new table, and the passes whose pose job's table is not the one read from the body (that count is 0 or
+  the reading is wrong). `tfill` is gone. Nothing of build 63 seen in game yet.
+- **The skin through the clothes: the stand-ins are not dressed as the recording, and the user's thought was right.** The log of every
+  run of another session than the clip's: `0 to be dressed as recorded`, and `pose slot N: ... 8 of its garments have no counterpart`
+  for most bodies (slot 8: the recording has 13 groups, the stand-in 9 others). What a person wore is kept by the game in an outfit
+  collection at the recording, and a collection's number is good in the run of the game it was made in only (`look.cpp`): a clip of
+  an earlier session dresses nobody. A garment of the stand-in then takes the pose of another garment of the same size, or the rest
+  pose. The way: ViceHook's `pedWornKeys` / `pedWornEquip` (vicehook-peddress.cpp, MIT): the 12-byte key of every piece a ped wears
+  (the MetaPed look: `P_ENTITY_REF`, `P_METAPED`, the key builder `P_ITEM_KEY`), written into the clip, and put on the stand-in in
+  any session by the apply-item-to-ped native (`_0x33E80177B03DA5B6`) after its own categories are removed. Not begun.
+- `lodhook` (the LOD getter answering 0 for the people kept: 70 consumers, the facial system among them, FACE.md) is off by default;
+  in build 22 it changed nothing of the hair and the cloth, which were then broken by the copies (builds 59 to 63), and the faces
+  looked a little better. To be looked at again with the copies right.
+
+- **Seen in game by the user (2026-12-23, build 63): the artifacts stay.** The counters: the body's table read at a copy is the pose job's
+  (0 passes where it is not: the address is read right); but at a copy the body's signature was still to be made again in 199,491 of
+  about 214,000: not a state that passes, the enqueuer of the pose job has the signature made again every time, after the copy jobs
+  are put on. So a copy job never has the table of its pass (7 copies in all had a new one), and a write before the copies is by the
+  table of the pass before: at each of the 73 switches of the run the recording went over other channels, and what the body's frame
+  kept of it stayed there.
+- **Build 64:** the recording goes into the copies at the pose job only (the commit: the frame's own table, into every whole copy the
+  pass made out of the frame, as large as it). `earlyc 1` is that (the default); `earlyc 2` writes before the copies too (the test,
+  as builds 59 to 63 did); `earlyc 0` off. The published copies are read a pass late by the engine in any case (a pass writes one of
+  two and the next reads the other), so a pass of delay should show nowhere. With the diagnostics on, every pose job looks at the
+  skeleton as the pass before and what followed it left it (a float in the bones' matrices that is no number or larger than 10,000:
+  logged with the bone and its name, counted in `jtrace`). The test `prest`: the pose routine's write puts the rest pose where the
+  recording has nothing, not the "unset" marker (the copies made out of the frame after the pose carry the marker as they are).
+  Nothing of build 64 seen in game yet.
+- The export of the user failed: FFmpeg could not open `hevc_nvenc` on his machine ("Could not open encoder before EOF"). The
+  encoder is `[video] codec` in config.ini: 0 h264_nvenc, 1 hevc_nvenc, 2 av1_nvenc, 3 libx264, 4 libx265: a software one (3) is to
+  be taken there. Not looked into further.
+
+- **Seen in game by the user (2026-12-23, build 64): the artifacts stay**, with `prest 1` as without it; `earlyc 0` turns the hair
+  and the clothes into "flying things" again (the stand-in's idle: as before build 59). A short clip exported: no artifacts in it (the
+  camera moves slowly there). The user's pictures of them: long thin spikes of skin and of cloth out of one man's shoulder, twenty
+  metres and more, the rest of him right; and flat planes of skin and cloth over the picture near the camera; once behind the camera,
+  throwing ray-traced shadows and reflections, and that took the game down. The watchdog of 64 said every skeleton: the word at +0x1C
+  of a bone's entry is its name (a hash), no float. Counters of the run: 89,056 passes committed (161,253 copies), 202 copies not
+  known as they ran, 135 tables giving way, none read wrong from the body.
+- **Where a body's passes come from (the image):** `0x4EDE870(animation object, a descriptor of 32 bytes)` keeps the descriptor
+  (`+0x188..+0x1A0`), asks `0x4EDE8D0` whether the body may be updated now (a detail of 0 or 3 and a look at bodies it waits for,
+  `0x4EDEA80`; else it is queued by `0x4EDEF10`), then `0x4EDEBA0` makes the task and calls `0x74780(global, the body, flags, task)`,
+  which puts on the chain of jobs: the scheduler (the copy jobs and the pose job) only with a state of the task (`+0x61`:
+  `!0x4EDEEF0` under the descriptor's flag 2), a cheap chain when `task+0x78` and `+0x80` are set. The animation object's record is the
+  body's less 0x38, and its detail (`+0x10`: the body's less 0x28) goes into every job of the chain. **What makes a body's passes 30,
+  22, 11, 5 or 2 a second was not found** in these functions.
+- **The thought of the moment (not shown):** the expressions of a body held (springs: hair, lashes, the fit of cloth, the face) are
+  let run every frame by the component's detail held at 0, while the body is posed a few times a second: they get a pose that jumps,
+  and a hitched frame on top; a bone thrown off draws the skin and the cloth out of it. A body with few passes and no expressions,
+  as the engine has it far off, shows nothing of it.
+- **Build 65:** the watchdog skips the name and says a place farther than 20 m in a bone's first matrices (with the body's passes a
+  second and its animation detail). `jslots`: the bodies' passes a second by the detail of their animation object, counted since
+  `jtrace <n>` or the last `jslots`. The tests `animlod` (that detail held at 0 for the people on stage, from the tick) and `acat <n>`
+  (the categories their expressions are let by: 07 as before, 0 none). A frame longer than 120 ms is said once a second. Nothing of
+  build 65 seen in game yet.
+- **Git (the user's word, 2026-12-23):** every build from 65 on is committed and pushed to his fork, `git@github.com:ivan-n-d/
+  RockstarEditorVI.git` (the remote `fork`, the branch `main`; the key `id_github` in his `.ssh`); the work before it, never committed
+  by him, went as one commit. `origin` (the author's) is not touched, and nothing is pushed with a force.

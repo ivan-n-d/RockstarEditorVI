@@ -493,7 +493,7 @@ static std::string trackName(const Clip& c, int i) {
     if (c.tracks[i].player) return "Player";
     int n = 0;
     for (int k = 0; k <= i; k++) n += c.tracks[k].type == c.tracks[i].type && !c.tracks[k].player;
-    return (c.tracks[i].type ? "Vehicle " : "Person ") + std::to_string(n);
+    return (c.tracks[i].type == 1 ? "Vehicle " : c.tracks[i].type == 2 ? "Thing " : "Person ") + std::to_string(n);
 }
 // the look of the car you came with onto the same model in the clip (clips recorded before looks were saved have none)
 static void copyLook(const std::shared_ptr<Clip>& c) {
@@ -797,14 +797,14 @@ static void exportScreen() {
     if (m.row("File Name", x.name, false, "The video is saved in the mod's Videos folder, or the one set in config.ini.") == Menu::Enter) askText("File name", x.name, [](std::string n) { exporter::cfg.name = n; });
     m.choice("File Type", x.container, 6, kContainers, "MP4 plays everywhere. MKV takes any codec. MOV is for ProRes. PNG images gives one picture a frame.");
     if (x.container != 5) {
-        while (!codecFits(x.container, x.codec)) x.codec = (x.codec + 1) % 9;
-        Menu::Hit h = m.row("Video Codec", kCodecs[x.codec], true, "The NVIDIA ones use the graphics card and are fastest. ProRes, DNxHR and FFV1 are large files for further editing.");
-        if (h) do x.codec = (x.codec + (h == Menu::Left ? 8 : 1)) % 9; while (!codecFits(x.container, x.codec));
+        while (!codecFits(x.container, x.codec)) x.codec = (x.codec + 1) % 13;
+        Menu::Hit h = m.row("Video Codec", kCodecs[x.codec], true, "The NVIDIA, AMD and Intel ones use the graphics card and are fastest. ProRes, DNxHR and FFV1 are large files for further editing.");
+        if (h) do x.codec = (x.codec + (h == Menu::Left ? 12 : 1)) % 13; while (!codecFits(x.container, x.codec));
     }
     m.choice("Resolution", x.height, 6, kHeights, "Scaled from the game's own picture. A smaller video from a larger picture is the sharpest.");
     Menu::Hit h = m.row("Frame Rate", std::to_string(kFps[x.fps]) + " fps", true, "Independent of how fast the game runs: every frame is rendered.");
     if (h) x.fps = (x.fps + (h == Menu::Left ? 7 : 1)) % 8;
-    if (x.container != 5 && x.codec < 6) {
+    if (x.container != 5 && (x.codec < 6 || x.codec >= 9)) {
         static const char* const modes[3] = {"Variable bitrate", "Constant bitrate", "Constant quality"};
         m.choice("Rate Control", x.rateMode, 3, modes, "");
         if (x.rateMode == 2) m.number("Quality", x.quality, 1, 0, 51, "", "Lower is better. 18 is hard to tell from the original.");

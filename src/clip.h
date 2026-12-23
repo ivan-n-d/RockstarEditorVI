@@ -6,8 +6,45 @@
 
 // ---- clips ------------------------------------------------------------------------------------------------
 struct XKey { float t; V3 p; Quat q; };
+struct DoorKey { float t; uint8_t n = 0, pad[3] = {}; float ratio[8] = {}; };  // a vehicle's doors at t: how far open the door of index 0..7 is (n: how many indexes are kept)
+struct Bang {  // an explosion of the recording (fx.cpp): when, where, of what kind, how wide
+    float t = 0;
+    V3 p;
+    int32_t type = 0;
+    float radius = 0, reach = 0;
+    uint8_t a = 0, b = 0;
+};
+struct HandKey { float t; uint32_t key; };  // what a person holds from t on: the key GET_CURRENT_PED_WEAPON gives (0 or Unarmed: nothing)
+
+// A vehicle's door on playback: the game is asked of it only when its place moves by a fifth, or it opens or shuts.
+enum DoorAsk { kDoorNothing, kDoorShut, kDoorMove };
+DoorAsk doorAsk(float want, float asked, bool wasAsked);
+enum : uint8_t { kIdle = 0, kWalk = 1, kRun = 2, kSprint = 3, kInVehicle = 4, kRagdoll = 5, kDead = 6 };  // what a person was doing
+struct StateKey {     // a person's doing from t on, as the game was asked of it while recording (all of these natives are safe: research\replay-natives.md)
+    float t = 0;
+    uint8_t state = kIdle;
+    int8_t seat = -3;    // in a vehicle: -1 driver, 0.. a passenger, -3 on foot
+    float speed = 0;     // m/s while it went
+    int32_t vehicle = -1;  // the track of the vehicle it sat in, -1 none found
+};
+struct FxKey {     // a particle effect of the recording (ptx.cpp), as the engine started it: where and how it is made again on playback
+    float t = 0;             // when it started
+    V3 p;                    // where, in the world
+    float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // how it was turned: the rows right, forward, up (any inverted axis is in them already)
+    uint32_t asset = 0;      // the ptfx asset its definition is in, 0: not found in those loaded
+    uint32_t effect = 0;     // the hash of its name
+    int32_t cls = 0;         // its definition's class: -1 is the engine's keyed family, which the natives start with a handle (it is let go of at `end`)
+    float scale = 1.f;
+    uint32_t seed = 0;
+    float end = -1.f;        // the keyed ones: when the engine let their rule go; -1: it had not by the end of the recording
+    uint8_t axis = 0;        // the axis-invert bits as recorded (for the log)
+    uint8_t attached = 0;    // 1 it was on an entity, 2 at a place; played again at its place either way
+    uint16_t pad = 0;
+    int32_t entity = -1;     // the track of the entity it was on, -1 none of the recording's
+    bool operator==(const FxKey& o) const { return t == o.t && p.x == o.p.x && p.y == o.p.y && p.z == o.p.z && !memcmp(m, o.m, sizeof m) && asset == o.asset && effect == o.effect && cls == o.cls && scale == o.scale && seed == o.seed && end == o.end && axis == o.axis && attached == o.attached && entity == o.entity; }
+};
 struct Track {
-    uint8_t type = 0;  // 0 ped, 1 vehicle
+    uint8_t type = 0;  // 0 ped, 1 vehicle, 2 a loose thing
     bool player = false;
     uint64_t model = 0;
     uintptr_t ptr = 0;  // the entity in the session it was recorded in
@@ -15,8 +52,17 @@ struct Track {
     std::vector<XKey> x;
     car::Look look;  // vehicles
     std::vector<car::LightKey> lights;
+    std::vector<DoorKey> door;  // vehicles
+    float wrecked = -1.f;      // vehicles: from when on it is a wreck (not driveable any more); -1: never, -2: seen so once (clips of version 7 keep -1 or a time)
+    std::vector<HandKey> hand;  // people
+    std::vector<StateKey> states;  // people: what they were doing (clips of version 8)
+    uint32_t outfit = 0;       // people: the game's collection of what this one wore when it was first recorded (look.cpp); good in the run of the game it was made in only, so never written to a file
     pose::Track pose;
     uint32_t lightsAt(float t) const;
+    const DoorKey* doorsAt(float t) const;  // the last one taken at or before t
+    float doorEnd(size_t k, int door) const;  // where that door is going from sample k on: it keeps moving up to there
+    const HandKey* handAt(float t) const;
+    const StateKey* stateAt(float t) const;  // the last one taken at or before t
     bool at(float t, V3& p, Quat& q) const;  // false outside the time it was there
     float first() const { return x.empty() ? 0 : x.front().t; }
     float last() const { return x.empty() ? 0 : x.back().t; }
@@ -48,6 +94,9 @@ struct Clip : ClipInfo {
     uint32_t version = 0;
     std::vector<CamKey> cam;
     std::vector<Track> tracks;
+    std::vector<Bang> bangs;  // the explosions, by time (clips of version 6)
+    std::vector<FxKey> fxs;   // the particle effects, by time (clips of version 9)
+    int objects = 0;          // tracks of loose things that moved (type 2), counted, not in the file
     CamPose gameCam(float t) const;
     size_t bytes() const;
 };

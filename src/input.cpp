@@ -248,10 +248,22 @@ static ImGuiKey toImgui(int vk) {
     return ImGuiKey_None;
 }
 
+// Whether the game's window is the one to take keys from: it has the focus, or it is in plain view and the pointer is on it. Another
+// program may hold the focus while the game is seen (the editor of dev.txt left behind, a screenshot tool): seen 2026-12-22, when
+// after the dev command "obj" no hot key reached the mod until the game was started anew.
+static bool inFront() {
+    if (GetForegroundWindow() == g_wnd) return true;
+    if (IsIconic(g_wnd) || !IsWindowVisible(g_wnd)) return false;
+    POINT p;
+    o_getPos(&p);
+    HWND at = WindowFromPoint(p);
+    return at && GetAncestor(at, GA_ROOT) == g_wnd;
+}
+
 void feed(float sx, float sy, float dt) {
     ImGuiIO& io = ImGui::GetIO();
     otherCamera();
-    bool front = g_virtual || GetForegroundWindow() == g_wnd;
+    bool front = g_virtual || inFront();
     if (!g_virtual) freeCursor(front);
     static int repeatKey;
     static float repeatIn;

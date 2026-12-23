@@ -11,20 +11,21 @@ namespace exporter {
 Settings cfg;
 const char* const kContainers[6] = {"MP4", "MKV", "MOV", "WebM", "AVI", "PNG images"};
 static const wchar_t* const kExt[6] = {L".mp4", L".mkv", L".mov", L".webm", L".avi", L""};
-const char* const kCodecs[9] = {"H.264 (NVIDIA)", "H.265 (NVIDIA)", "AV1 (NVIDIA)", "H.264 (x264)", "H.265 (x265)", "VP9", "ProRes 422 HQ", "DNxHR HQ", "FFV1 (lossless)"};
+const char* const kCodecs[13] = {"H.264 (NVIDIA)", "H.265 (NVIDIA)", "AV1 (NVIDIA)", "H.264 (x264)", "H.265 (x265)", "VP9", "ProRes 422 HQ", "DNxHR HQ", "FFV1 (lossless)",
+                                 "H.264 (AMD)", "H.265 (AMD)", "H.264 (Intel)", "H.265 (Intel)"};
 const char* const kHeights[6] = {"Game resolution", "720p", "1080p", "1440p", "2160p (4K)", "4320p (8K)"};
 static const int kHeightPx[6] = {0, 720, 1080, 1440, 2160, 4320};
 const char* const kPresets[3] = {"Fast", "Balanced", "Best"};
 const char* const kAudioCodecs[4] = {"AAC", "Opus", "FLAC", "PCM"};
 const int kFps[8] = {24, 25, 30, 48, 50, 60, 90, 120};
 const int kAudioRates[4] = {128, 192, 256, 320};
-bool codecFits(int c, int v) {
-    static const unsigned fits[6] = {0b000011111, 0b111111111, 0b011011011, 0b000100100, 0b100001001, 0b111111111};
+bool codecFits(int c, int v) {  // a bit per codec; 9 to 12 are H.264 and H.265 again, by AMD and Intel
+    static const unsigned fits[6] = {0x1E1F, 0x1FFF, 0x1EDB, 0x109, 0x24, 0x1FFF};
     return fits[c] >> v & 1;
 }
 
 template <class F> static void fields(F f) {
-    f(L"container", cfg.container, 0, 5); f(L"codec", cfg.codec, 0, 8); f(L"fps", cfg.fps, 0, 7); f(L"height", cfg.height, 0, 5);
+    f(L"container", cfg.container, 0, 5); f(L"codec", cfg.codec, 0, 12); f(L"fps", cfg.fps, 0, 7); f(L"height", cfg.height, 0, 5);
     f(L"rate_mode", cfg.rateMode, 0, 2); f(L"preset", cfg.preset, 0, 2); f(L"bitrate", cfg.bitrate, 1, 800); f(L"quality", cfg.quality, 0, 51);
     f(L"samples", cfg.samples, 1, 64); f(L"audio_codec", cfg.audioCodec, 0, 3); f(L"audio_rate", cfg.audioRate, 0, 3);
 }
@@ -84,6 +85,7 @@ static int g_unsure;  // measured in vain, one after the other
 static std::atomic<bool> g_probe{false};  // every present is looked at, none is taken
 constexpr int kTurn = 10, kHeld = 16;  // measuring: the tick the camera turns at, and for how many
 constexpr double kPrepareTime = 240;
+constexpr double kWarmSeconds = 5;  // a clip's first picture is held this long before any is taken: the detail of what is far off streams in late, and the first frames came out blurred (seen in game, 2026-12-23)
 static int g_frame, g_sub, g_entry, g_wait, g_drift, g_steady, g_tries, g_fast;
 static int64_t g_lagWas;
 static bool g_hold;
@@ -128,9 +130,24 @@ static std::wstring arguments(int w, int h, bool bgr) {
     a += L" -vf scale=-2:" + std::to_wstring(hh) + L":flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=" + pix +
          L" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv";
     std::wstring br = std::to_wstring(s.bitrate) + L"M", br2 = std::to_wstring(s.bitrate * 3 / 2 + 1) + L"M", buf = std::to_wstring(s.bitrate * 2) + L"M", cq = std::to_wstring(s.quality);
-    static const wchar_t* const enc[9] = {L"h264_nvenc", L"hevc_nvenc", L"av1_nvenc", L"libx264", L"libx265", L"libvpx-vp9", L"prores_ks", L"dnxhd", L"ffv1"};
+    static const wchar_t* const enc[13] = {L"h264_nvenc", L"hevc_nvenc", L"av1_nvenc", L"libx264", L"libx265", L"libvpx-vp9", L"prores_ks", L"dnxhd", L"ffv1",
+                                           L"h264_amf", L"hevc_amf", L"h264_qsv", L"hevc_qsv"};
     a += std::wstring(L" -c:v ") + enc[s.codec];
-    if (s.codec <= 2) {
+    if (s.codec >= 9) {  // AMD's AMF and Intel's QSV: a speed against quality choice, and a bitrate or a constant quality
+        static const wchar_t* const amf[3] = {L"speed", L"balanced", L"quality"};
+        static const wchar_t* const qsv[3] = {L"veryfast", L"medium", L"slow"};
+        if (s.codec <= 10) {
+            a += L" -quality " + std::wstring(amf[s.preset]);
+            if (s.rateMode == 2) a += L" -rc cqp -qp_i " + cq + L" -qp_p " + cq;
+            else if (s.rateMode == 1) a += L" -rc cbr -b:v " + br;
+            else a += L" -rc vbr_peak -b:v " + br + L" -maxrate " + br2;
+        } else {
+            a += L" -preset " + std::wstring(qsv[s.preset]);
+            if (s.rateMode == 2) a += L" -global_quality " + cq;
+            else if (s.rateMode == 1) a += L" -b:v " + br + L" -maxrate " + br;
+            else a += L" -b:v " + br + L" -maxrate " + br2;
+        }
+    } else if (s.codec <= 2) {
         static const wchar_t* const pr[3] = {L"p3", L"p5", L"p7"};
         a += std::wstring(L" -preset ") + pr[s.preset] + L" -tune hq";
         if (s.rateMode == 2) a += L" -rc vbr -b:v 0 -cq " + cq;
@@ -148,7 +165,7 @@ static std::wstring arguments(int w, int h, bool bgr) {
     } else if (s.codec == 6) a += L" -profile:v 3 -vendor apl0";
     else if (s.codec == 7) a += L" -profile:v dnxhr_hq";
     else a += L" -level 3 -g 1 -slices 16";
-    if ((s.codec == 1 || s.codec == 4) && s.container != 1) a += L" -tag:v hvc1";
+    if ((s.codec == 1 || s.codec == 4 || s.codec == 10 || s.codec == 12) && s.container != 1) a += L" -tag:v hvc1";
     if (sound) {
         int c = s.container == 3 ? 1 : s.container == 4 ? 3 : s.container == 0 && s.audioCodec == 3 ? 0 : s.container == 2 && (s.audioCodec == 1 || s.audioCodec == 2) ? 0 : s.audioCodec;
         static const wchar_t* const ac[4] = {L"aac", L"libopus", L"flac", L"pcm_s16le"};
@@ -216,13 +233,31 @@ struct Encoder {
 static std::string ffmpegSays() {
     FILE* f = _wfopen((dataDir() / L"ffmpeg.log").c_str(), L"rb");
     if (!f) return "";
-    char b[600] = {};
+    char b[2001] = {};
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
-    fseek(f, std::max(0L, n - 500), SEEK_SET);
-    fread(b, 1, 500, f);
+    fseek(f, std::max(0L, n - 2000), SEEK_SET);
+    fread(b, 1, 2000, f);
     fclose(f);
-    return b;
+    std::string all(b);
+    std::vector<std::string> lines;  // those that are not the progress meter
+    for (size_t a = 0; a < all.size();) {
+        size_t e = all.find_first_of("\r\n", a);
+        if (e == std::string::npos) e = all.size();
+        std::string line = all.substr(a, e - a);
+        if (!line.empty() && line.rfind("frame=", 0) != 0 && line.rfind("size=", 0) != 0) lines.push_back(line.size() > 200 ? line.substr(0, 200) : line);
+        a = e + 1;
+    }
+    std::string last = lines.empty() ? "" : lines.back();
+    bool found = false;  // what went wrong is said before what it came to
+    for (auto it = lines.rbegin(); it != lines.rend() && !found; ++it)
+        for (const char* w : {"Could not open encoder", "Conversion failed", "Error opening", "Error initializing", "Cannot load"})
+            if (it->find(w) != std::string::npos) {
+                last = *it + " / " + last + " (that encoder does not work on this machine: take a software one)";
+                found = true;
+                break;
+            }
+    return last;
 }
 
 // ---- blending -------------------------------------------------------------------------------------------------
@@ -395,7 +430,7 @@ void start(const Project& p) {
     pr.started = nowSec();
     g_p = p;
     g_s = cfg;
-    if (!codecFits(g_s.container, g_s.codec)) for (int i = 0; i < 9; i++) if (codecFits(g_s.container, i)) { g_s.codec = i; break; }
+    if (!codecFits(g_s.container, g_s.codec)) for (int i = 0; i < 13; i++) if (codecFits(g_s.container, i)) { g_s.codec = i; break; }
     pr.frames = (int)std::floor(p.length() * kFps[g_s.fps] + 0.001f);
     if (findFfmpeg().empty()) pr.error = "FFmpeg was not found. Put ffmpeg.exe in the mod's RockstarEditor folder.";
     else if (pr.frames < 1) pr.error = "The project is empty";
@@ -541,7 +576,7 @@ bool tick(float dt) {
     }
     case kWarm:  // a clip begins: let the world, the streaming and the upscaler's history settle on its first picture
         g_wait++;
-        if (sceneAt(g_lastV = g_frame / fps, 0.001f) && scene::settled() && scene::complete() && g_wait > 45 && g_steady > 30 && nowSec() - g_since > 1.5) { g_hold = true; g_rest = g_drift = 0; stage(kRender, "Rendering"); }
+        if (sceneAt(g_lastV = g_frame / fps, 0.001f) && scene::settled() && scene::complete() && g_wait > 45 && g_steady > 30 && nowSec() - g_since > kWarmSeconds) { g_hold = true; g_rest = g_drift = 0; stage(kRender, "Rendering"); }
         else if (nowSec() - g_since > 120) fail("A clip could not be put on stage");
         break;
     case kRender: {

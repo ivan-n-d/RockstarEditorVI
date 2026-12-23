@@ -1,5 +1,6 @@
 // The editor's state and its part of each game tick; start-up; test commands.
 #include "studio.h"
+#include "lod.h"
 #include "MinHook.h"
 #include <fstream>
 #include <sstream>
@@ -20,6 +21,7 @@ std::shared_ptr<Clip> clip(const std::string& id, bool* failed) {
         e.loading = true;
         std::thread([id] {
             auto c = loadClip(id);
+            if (c) look::recall(*c);  // what its people wore, kept since it was recorded in this run of the game
             Lock l(g_lock);
             Cached& e = g_cache[id];
             e.loading = false;
@@ -104,7 +106,7 @@ void tick(float dt) {
         s.t = std::clamp(s.t, 0.f, c->duration);
         s.cam = s.flying ? s.fly : evalCamera(e, *c, s.t, e.videoTime(s.t));
         if (!s.flying) s.fly = s.cam;
-        scene::show(c, s.t, s.cam, s.playing ? e.speedAt(s.t) * s.scrub : 0.001f);
+        scene::show(c, s.t, s.cam, s.playing ? e.speedAt(s.t) * s.scrub : g_cfg.pausedSpeed);  // paused: the world's time whole, for what the game simulates on the actors
         sound(s.playing, &e, s.t);
         return;
     }
@@ -118,7 +120,7 @@ void tick(float dt) {
                 float t = e.clipTime(in);
                 s.entry = i;
                 s.cam = evalCamera(e, *c, t, s.t);
-                scene::show(c, t, s.cam, s.playing ? e.speedAt(t) : 0.001f);
+                scene::show(c, t, s.cam, s.playing ? e.speedAt(t) : g_cfg.pausedSpeed);
                 sound(s.playing, &e, t);
                 return;
             }
@@ -143,6 +145,16 @@ static void command(const std::string& line) {
     else if (c == "owner") g_dropOwner = true;  // as if the owner thread had ended
     else if (c == "rec") rec::start();
     else if (c == "cars") scene::logCars();
+    else if (c == "lift") { float x = 0; i >> x; g_cfg.lift = x; logf("the recorded pose of the people on stage raised by %.1f m", (double)x); }
+    else if (c == "aidle") { int on = 0; i >> on; g_cfg.actorNoIdle = !(on != 0); logf("the people of the clip play an animation of their own: %d (takes the actors a moment)", on != 0); }
+    else if (c == "ainert") { int on = 0; i >> on; g_cfg.actorInert = on != 0; logf("the brains of the people on stage stopped: %d", on != 0); }
+    else if (c == "brains") { logf("the brains of the people on stage: %d times stopped since the editor opened", scene::brainsStopped()); }
+    else if (c == "aplace") { int on = 0; i >> on; g_cfg.actorPlace = on != 0; logf("the people of the clip placed by the recording: %s", on ? "when they move, and once in half a second when they stand" : "no more"); }
+    else if (c == "arag") { int on = 0; i >> on; scene::holdOption(0, on); }
+    else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
+    else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }
+    else if (c == "kdef") { int on = 0; i >> on; g_cfg.keepDefault = on != 0; logf("the bones the animation of the recording left alone: %s", on ? "left to the engine" : "made unset as recorded"); }
+    else if (c == "mark") { int on = 0; i >> on; g_cfg.mark = on != 0; logf("the bones of every garment of the people on stage turned one way: %d", on != 0); }
     else if (c == "nopose") i >> scene::testNoPose;
     else if (c == "nat") {  // any native: id, then whole numbers or (with a point) floats
         std::string h, x;
@@ -157,6 +169,7 @@ static void command(const std::string& line) {
     else if (c == "nosettle") i >> scene::testNoSettle;
     else if (c == "restage") scene::restage();
     else if (c == "strays") scene::logStrays();
+    else if (c == "dupes") scene::logDupes();
     else if (c == "uselook") { if (s.screen == kEdit) testUseLook(); }
     else if (c == "stop") rec::stop(true);
     else if (c == "key") { std::string k; i >> k; g_fakeKey = (int)strtol(k.c_str(), nullptr, 0); }
@@ -216,6 +229,75 @@ static void command(const std::string& line) {
         s.screen = kExporting;
         exporter::start(s.project);
     } else if (c == "range" && !s.project.entries.empty()) i >> s.project.entries[0].in >> s.project.entries[0].out;
+    else if (c == "objects") diag::objects();
+    else if (c == "hand") diag::hands();
+    else if (c == "outfit") diag::looks();
+    else if (c == "outfits") { int on = 1; i >> on; g_cfg.outfits = on != 0; logf("outfits %s (for this run; config.ini keeps its own)", on ? "on: what people wore is kept from the next recording on" : "off"); }
+    else if (c == "owned") diag::owned(true);
+    else if (c == "obj") { std::string k; i >> k; diag::spawnObject(strtoull(k.c_str(), nullptr, 16)); }
+    else if (c == "diag") { int on = 1; i >> on; g_cfg.diagnostics = on != 0; logf("diagnostics %s", on ? "on" : "off"); }
+    else if (c == "gbind") { int on = 1; i >> on; g_cfg.garmentBind = on != 0; logf("garments without a counterpart: %s", on ? "posed as the model rests" : "left to the game"); }
+    else if (c == "doors") diag::doors();
+    else if (c == "door") { int n = 0; i >> n; diag::door(n); }
+    else if (c == "unstick") scene::letGo();
+    else if (c == "hold") { float s = 3; i >> s; diag::hold(s); }
+    else if (c == "bang") { int k = 0; i >> k; diag::bang(k); }
+    else if (c == "bangs") diag::bangs();
+    else if (c == "clipdump") { int on = 1; i >> on; diag::clipDump(on != 0); }
+    else if (c == "ptx") { int on = 1; i >> on; ptx::logging(on != 0); }
+    else if (c == "ptxlist") ptx::list();
+    else if (c == "ptxone") { std::string e, a; i >> e >> a; ptx::one(strtoul(e.c_str(), nullptr, 16), a.empty() ? 0 : strtoul(a.c_str(), nullptr, 16)); }
+    else if (c == "ptxstop") scene::fxStop();
+    else if (c == "ptxeuler") ptx::turnProbe();
+    else if (c == "lod") { int d = 500; i >> d; g_cfg.actorLod = d; scene::relod(); }
+    else if (c == "lodhold") { int on = 0; i >> on; g_cfg.actorLodHold = on != 0; logf("the people of the clip kept at the engine's best detail: %d", on != 0); }
+    else if (c == "lodhook") { int on = 0; i >> on; g_cfg.lodHook = on != 0; logf("the engine's LOD getter answers 0 for the people kept: %d", on != 0); }
+    else if (c == "earlyc") {
+        int on = 1;
+        i >> on;
+        pose::earlyOn = on < 0 ? 0 : on > 2 ? 2 : on;
+        logf("the recording into the copies a pass makes out of the pose frame: %s", on == 2 ? "before the copies too (by the table of the pass before: the test)" : on == 1 ? "at the pose job, by the frame's own table" : "off");
+    }
+    else if (c == "jslots") pose::jslotsStatus();
+    else if (c == "animlod") { int on = 0; i >> on; lod::animLodOn = on != 0; logf("the detail of the animation object of a body on stage held at 0: %d", on != 0); }
+    else if (c == "acat") { int k = 7; i >> k; g_cfg.actorCategory = k & 0xFF; logf("the categories the expressions of a body on stage are let by: %02X", g_cfg.actorCategory); }
+    else if (c == "prest") { int on = 0; i >> on; pose::poseRest = on != 0; logf("the pose routine's write puts the rest pose where the recording has nothing: %d", on != 0); }
+    else if (c == "eraw") {
+        int k = 2;
+        i >> k;
+        pose::earlyUnset = k < 0 ? 0 : k > 2 ? 2 : k;
+        logf("where the recording has nothing for a bone, such a copy gets: %s", k == 1 ? "the bone's rest pose" : k == 2 ? "what the engine has" : "the unset marker");
+    }
+    else if (c == "jtrace") {
+        long n = -1;
+        i >> n;
+        if (n < 0) pose::jtraceStatus();
+        else {
+            int k = (int)std::min<long>(n, 60000);
+            for (auto& v : pose::g_jobs) v = 0;
+            pose::countBegin();
+            pose::g_jtrace = k;
+            logf("the jobs of the bodies held go into the log: the next %d", k);
+        }
+    }
+    else if (c == "early") { logf("the recording went into a pose frame before the copies %u times", pose::earlyBy.load()); }
+    else if (c == "ptrace") { float t = 3; i >> t; pose::trace(t); }
+    else if (c == "vis") { int on = 0; i >> on; g_cfg.keepVisible = on != 0; logf("the people recorded and on stage stamped \"seen this frame\": %d", on != 0); }
+    else if (c == "pcopies") { int on = 0; i >> on; g_cfg.poseCopies = on != 0; logf("the recording's pose in the engine's copies of the body's bones: %d", on != 0); }
+    else if (c == "vlod") { float x = 0; i >> x; g_cfg.vehicleLod = x; scene::relodVehicles(); }
+    else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; logf("the animation of the people on stage asked to be updated every tick: %d", on != 0); }
+    else if (c == "lodafter") { int on = 0; i >> on; g_cfg.lodAfter = on != 0; logf("the LOD made 0 where the engine hands it to the skeleton: %d", on != 0); }
+    else if (c == "gtrace") { std::string a; float t = 3; i >> a >> t; lod::guardTrace(strtoull(a.c_str(), nullptr, 16), t); }
+    else if (c == "lodw") { float t = 3; i >> t; lod::writers(t); }
+    else if (c == "lodskel") { int on = 0; i >> on; g_cfg.lodSkeleton = on != 0; logf("the LOD handed to the skeleton by the engine's call (risky): %d", on != 0); }
+    else if (c == "lodwatch") { int n = 4; i >> n; lod::watch(n); }
+    else if (c == "shot") { render::requestShot(); logf("dev: a picture of the screen asked for"); }
+    else if (c == "ptxturn") { int on = 1; i >> on; g_cfg.particleTurn = on != 0; logf("effects on playback: %s", on ? "turned as recorded, in the camera's order (an experiment)" : "unturned"); }
+    else if (c == "afreeze") { int on = 0; i >> on; g_cfg.actorFreeze = on != 0; scene::rehold(); }
+    else if (c == "acollide") { int on = 1; i >> on; g_cfg.actorCollision = on != 0; scene::rehold(); }
+    else if (c == "awarp") { int on = 1; i >> on; g_cfg.actorWarp = on != 0; scene::rehold(); }
+    else if (c == "avel") { int on = 1; i >> on; g_cfg.actorVelocity = on != 0; logf("the actors' velocity told to the physics: %d (goes with afreeze 0)", on); }
+    else if (c == "frozen") { int on = 1; i >> on; g_cfg.frozenWorld = on != 0; logf("the world while a clip plays: %s", on ? "creeps (time at a thousandth)" : "runs at the clip's speed"); }
     else if (c == "info") {
         V3 p;
         Quat q;
@@ -235,9 +317,52 @@ static void devCommands() {
     std::vector<std::string> lines;
     { std::ifstream f(p); std::string l; while (std::getline(f, l)) { if (!l.empty() && l.back() == '\r') l.pop_back(); lines.push_back(l); } }
     std::ofstream(p, std::ios::trunc);
-    for (auto& l : lines) command(l);
+    for (auto& l : lines)  // several on one line, apart by a comma or a semicolon ("hand, owned")
+        for (size_t a = 0, b = 0; a <= l.size(); a = b + 1) {
+            b = l.find_first_of(",;", a);
+            if (b == std::string::npos) b = l.size();
+            if (std::string one = l.substr(a, b - a); one.find_first_not_of(" \t") != std::string::npos) command(one);
+        }
 }
-void devTick() { devCommands(); }
+// The picture asked for by the dev command "shot", written as a bitmap once it is read back: <mods>\RockstarEditor\Shots\<time>.bmp.
+// Any thread may call it (the console's does: the mod's tick stands still in the game's menus); "" when nothing is waiting.
+static std::mutex g_shotM;
+static std::string g_lastShot;
+std::string saveShotIfReady() {
+    if (!render::shotReady()) return "";
+    std::lock_guard<std::mutex> l(g_shotM);
+    if (!render::shotReady()) return "";
+    render::Shot s = render::takeShot();
+    if (s.px.empty()) return "";
+    std::error_code ec;
+    auto dir = dataDir() / L"Shots";
+    std::filesystem::create_directories(dir, ec);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t n[64];
+    swprintf(n, 64, L"%04d%02d%02d-%02d%02d%02d-%03d.bmp", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    std::ofstream f(dir / n, std::ios::binary);
+    uint32_t row = (uint32_t(s.w * 3) + 3) & ~3u, size = 54 + row * s.h;
+    uint8_t h[54] = {'B', 'M'};
+    auto put = [&](int at, uint32_t v) { memcpy(h + at, &v, 4); };
+    put(2, size); put(10, 54); put(14, 40); put(18, s.w); put(22, s.h); h[26] = 1; h[28] = 24; put(34, row * s.h);
+    f.write((char*)h, 54);
+    std::vector<uint8_t> line(row);
+    for (int y = s.h - 1; y >= 0; y--) {
+        for (int x = 0; x < s.w; x++) { uint32_t p = s.px[size_t(y) * s.w + x]; line[size_t(x) * 3] = p; line[size_t(x) * 3 + 1] = p >> 8; line[size_t(x) * 3 + 2] = p >> 16; }
+        f.write((char*)line.data(), row);
+    }
+    logf("dev: the picture of the screen written: %S (%d x %d)", n, s.w, s.h);
+    g_lastShot = utf8((dir / n).wstring());
+    return g_lastShot;
+}
+void devTick() {
+    devCommands();
+    lod::tick();
+    saveShotIfReady();
+}
+void devCommand(const std::string& line) { command(line); }  // the developer's console gives dev.txt's lines this way
+std::string lastShot() { return g_lastShot; }
 }  // namespace ed
 namespace ed { void devTick(); }
 
@@ -268,6 +393,9 @@ static void runTick() {
         }
     }
     ed::devTick();
+    dev::tick();  // the developer's console: what it was asked for the tick
+    configWatch(rec::active());
+    diag::tick();
     rec::tick();
     ed::tick(dt);
 }
@@ -328,12 +456,15 @@ template <int I> static void hkTicker(game::NativeContext* c) {
 }
 
 static DWORD WINAPI startThread(void*) {
-    logf("Rockstar Editor VI 1.0, waiting for the game");
+    logf("Rockstar Editor VI %s, waiting for the game", kBuild);
     input::install();
     if (!game::waitForImage()) return 0;
+    if (g_cfg.console) dev::start(g_cfg.consolePort);
     void* t = game::nativeHandler(N::PLAYER_PED_ID);
     if (!t || !game::nativeHandler(N::GET_FRAME_COUNT) || !game::nativeHandler(N::THIS_THREAD)) { logf("the tick natives are missing: the mod stays off"); return 0; }
     if (game::known) pose::install();
+    if (game::known) fx::install();
+    if (game::known) ptx::install();
     void* const hooks[3] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>};
     for (int i = 0; i < 3; i++) {
         void* h = game::nativeHandler(kTickers[i]);

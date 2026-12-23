@@ -9,12 +9,44 @@
 
 namespace pose {
 std::atomic<uint32_t> calls, captured, replayed;
+std::atomic<uint32_t> earlyBy{0};
 
+constexpr uint32_t kMostGroups = 56;
 struct Slot {
     std::atomic<uintptr_t> state{0};
     std::atomic<bool> used{false}, want{false}, done{false}, replay{false};
     SRWLOCK lock = SRWLOCK_INIT;
     Frame frame;  // captured, or to replay
+    // replay: which group of the recording each group of this skeleton is (made by setReplay, read by the hook)
+    uint32_t groups = 0;
+    uint32_t pg[kMostGroups] = {};
+    uint64_t pid[kMostGroups] = {};  // and the address of each one's bone data
+    std::atomic<uintptr_t> arr{0};  // where its bones are, and how many
+    uint32_t bones = 0;
+    std::atomic<uintptr_t> frameAddr{0};  // the frame the engine poses this skeleton from: its other evaluations of these bones read the same one
+    std::atomic<uintptr_t> owner{0};       // the body's record a job names itself by (the pointer its timing goes to, less 0xB0)
+    // The body's pose job as it last ran (its hook writes, the copy job's reads): the frame and the channel table it holds are
+    // exact for each other, so they go as a pair behind a count
+    std::atomic<uint32_t> jobSeq{0};
+    std::atomic<uintptr_t> jobFrame{0}, jobRec{0}, jobSt{0};
+    std::atomic<uint32_t> jobBytes{0};       // the bytes of the frame that table is for
+    std::atomic<uint32_t> poses{0};         // the body's pose jobs since the count began (jslots)
+    std::atomic<uint8_t> animLod{0};        // the detail its animation object goes by (its record is the body's less 0x38, the byte at +0x10)
+    std::atomic<float> hz{0};               // its pose jobs a second (jslots)
+    // The pass of the body (the job trace, 2026-12-23: 7109 passes of 31 bodies): a whole copy fills the pose frame from one
+    // buffer of the body (7048), one or two whole copies are made out of the frame into buffers of the body (7047 and 6506), the
+    // pose job poses the frame, and a part of it is copied out again. The copies out of the frame are made before the pose job,
+    // so they never held what the mod writes inside it.
+    SRWLOCK jobLock = SRWLOCK_INIT;       // what is below: written by the hooks of the jobs, on several threads
+    struct Whole { uintptr_t dst, src; uint32_t size; int role; };
+    Whole ring[8] = {};                   // the whole copies of the pass going on and what the hook made of each; emptied at the pose job
+    uint32_t ringN = 0;
+    uintptr_t fromBuffer = 0;             // the body's buffer its pose frame was filled from the pass before (the engine changes it at times)
+    uintptr_t passFill = 0;               // the pose frame of the pass going on as its fill named it; 0 once its pose job is done
+    int32_t to[kMostGroups] = {};
+    bool dressed = false;  // the body wears what the recording's did (look.cpp), or is the one recorded: then its garments go by size
+    bool dressTold = false; // the log told the map made for it once dressed
+    Layout told;  // the layout its groups were last logged against
 };
 constexpr int kSlots = 240;
 static Slot g_slots[kSlots];
@@ -65,7 +97,12 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
     countUses(s, rec, u);
     Frame& f = sl.frame;
     f.layout.groups.resize(s.groups);
-    for (uint32_t g = 0; g < s.groups; g++) f.layout.groups[g] = game::rd<uint16_t>(game::rd<uintptr_t>(st + 0x18 + 8 * g) + 0x6C);
+    f.layout.ids.resize(s.groups);
+    for (uint32_t g = 0; g < s.groups; g++) {
+        uintptr_t part = game::rd<uintptr_t>(st + 0x18 + 8 * g);
+        f.layout.groups[g] = game::rd<uint16_t>(part + 0x6C);
+        f.layout.ids[g] = part;  // which garment: another one of the same size has other bone data
+    }
     f.layout.bones = s.bones;
     f.bones.assign(s.bones, Bone{});
     const float* fr = (const float*)frame;
@@ -86,35 +123,199 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
     }
 }
 
-static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec, Uses& u) {
+// Which group of the recording each group of a skeleton is. The body's own (the first) by index as far as both reach.
+// A body in OTHER clothes than the recording's gets no garment's pose (a recording that knows its garments by their bone data's
+// address, ids, matches by that and by nothing else: the same body, one that was recorded and plays itself; for another body the
+// pose of one garment on another's bones is what stretched clothes and hair). A body DRESSED as the recording's (look.cpp) goes by
+// size: by index when every size lines up, otherwise by size in order, the most bones matched. Seen in game on 2026-12-22: a
+// stand-in dressed as recorded had groups of the very same sizes in the very same order, two addresses alike and six not, and
+// the six were left without a pose: clothes standing on a body lying down. A clip without ids goes by size, in order, as before.
+// A garment the recording has no counterpart for gets -1.
+void mapGroups(uint32_t n, const uint32_t* pg, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed) {
+    uint32_t m = (uint32_t)L.groups.size();
+    for (uint32_t g = 0; g < n; g++) to[g] = -1;
+    if (m && n) to[0] = 0;
+    if (m < 2 || n < 2) return;
+    if (L.ids.size() == m && !dressed) {
+        uint8_t used[kMostGroups] = {};
+        for (uint32_t g = 1; g < n; g++) {
+            if (!ids || !ids[g]) continue;
+            for (uint32_t r = 1; r < m; r++)
+                if (!used[r] && L.ids[r] == ids[g] && L.groups[r] == pg[g]) { to[g] = (int32_t)r; used[r] = 1; break; }
+        }
+        return;
+    }
+    if (L.ids.size() == m) {
+        if (n == m) {
+            bool same = true;
+            for (uint32_t g = 1; g < n && same; g++) same = pg[g] == L.groups[g];
+            if (same) {
+                for (uint32_t g = 1; g < n; g++) to[g] = (int32_t)g;
+                return;
+            }
+        }
+    }
+    static thread_local uint32_t best[kMostGroups][kMostGroups];  // bones matched: the first i recorded garments, the first j of this body
+    uint32_t a = m - 1, c = n - 1;
+    for (uint32_t j = 0; j <= c; j++) best[0][j] = 0;
+    for (uint32_t i = 0; i <= a; i++) best[i][0] = 0;
+    for (uint32_t i = 1; i <= a; i++)
+        for (uint32_t j = 1; j <= c; j++) {
+            uint32_t w = L.groups[i];
+            best[i][j] = std::max(best[i - 1][j], best[i][j - 1]);
+            if (w == pg[j]) best[i][j] = std::max(best[i][j], best[i - 1][j - 1] + w);
+        }
+    uint32_t i = a, j = c;
+    while (i && j) {
+        uint32_t w = L.groups[i];
+        if (w == pg[j] && best[i][j] == best[i - 1][j - 1] + w) { to[j] = (int32_t)i; i--; j--; }
+        else if (best[i - 1][j] >= best[i][j - 1]) i--;
+        else j--;
+    }
+}
+// The map for the skeleton a slot follows, against a layout; false if there is no skeleton to read
+static bool mapSkeleton(Slot& s, const Layout& L) {
+    __try {
+        uintptr_t st = s.state.load(std::memory_order_relaxed);
+        Skel k;
+        if (!skel(st, k) || k.groups >= kMostGroups || L.groups.size() >= kMostGroups) { s.groups = 0; return false; }
+        for (uint32_t g = 0; g < k.groups; g++) {
+            s.pid[g] = game::rd<uintptr_t>(st + 0x18 + 8 * g);
+            s.pg[g] = game::rd<uint16_t>(s.pid[g] + 0x6C);
+        }
+        mapGroups(k.groups, s.pg, s.pid, L, s.to, s.dressed);
+        s.groups = k.groups;
+        s.arr.store(game::rd<uintptr_t>(st), std::memory_order_relaxed);
+        s.bones = k.bones;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s.groups = 0;
+        return false;
+    }
+}
+static std::string groupList(const auto* g, uint32_t n) {  // the log
+    std::string s;
+    for (uint32_t i = 0; i < n && i < 16; i++) s += (i ? " " : "") + std::to_string(g[i]);
+    return n > 16 ? s + " ..." : s;
+}
+
+// A bone's record in the skeleton data (0x50 bytes: its rest rotation, translation and scale at +0, +0x10, +0x20): what the
+// pose routine puts where a channel is "unset".
+static const float* boneRecordUnguarded(uintptr_t st, uint32_t bone) {
+    uint32_t groups = game::rd<uint32_t>(st + 0x14), at = 0;
+    for (uint32_t g = 0; g < groups && g < kMostGroups; g++) {
+        uintptr_t part = game::rd<uintptr_t>(st + 0x18 + 8 * g);
+        uint32_t n = game::rd<uint16_t>(part + 0x6C);
+        if (bone < at + n) {
+            uintptr_t records = game::rd<uintptr_t>(part + 0x28);
+            return records ? (const float*)(records + (size_t)(bone - at) * 0x50) : nullptr;
+        }
+        at += n;
+    }
+    return nullptr;
+}
+static const float* boneRecord(uintptr_t st, uint32_t bone) {
+    __try { return boneRecordUnguarded(st, bone); } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+// The bone's rest rotation and translation from its record, each looked at for being numbers: what a copy out of the pose
+// frame may get where the recording has nothing (the test "eraw 1")
+static void restOf(uintptr_t st, uint32_t bone, float* q, float* p) {
+    static const float iq[4] = {0.f, 0.f, 0.f, 1.f}, ip[4] = {0.f, 0.f, 0.f, 1.f};
+    memcpy(q, iq, 16);
+    memcpy(p, ip, 16);
+    const float* r = boneRecord(st, bone);
+    if (!r) return;
+    float v[8];
+    memcpy(v, r, 32);
+    for (int i = 0; i < 4; i++) if (!std::isfinite(v[i]) || std::abs(v[i]) > 4.f) return;  // a rotation is within [-1, 1]
+    for (int i = 4; i < 7; i++) if (!std::isfinite(v[i]) || std::abs(v[i]) > 16.f) return;
+    memcpy(q, v, 16);
+    memcpy(p, v + 4, 12);
+}
+// `unset`: what a channel takes where the recording has nothing for its bone: 0 the "unset" marker, by which the pose routine
+// poses the bone as the model rests; 1 the bone's rest pose; 2 what the engine has put there (what a simulation drives). A bone
+// of a garment the recording has no counterpart for takes the rest pose in every write but the routine's
+static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec, Uses& u, int unset = 0) {
     Skel s;
-    if (!skel(st, s)) return;
+    if (!skel(st, s) || s.groups >= kMostGroups || sl.frame.layout.groups.size() >= kMostGroups) return;
     countUses(s, rec, u);
     const Frame& f = sl.frame;
+    const Layout& L = f.layout;
     float* fr = (float*)frame;
     static const uint32_t ones[4] = {~0u, ~0u, ~0u, ~0u};
-    uint32_t b = 0, src = 0;
+    static const float g_identityQuat[4] = {0.f, 0.f, 0.f, 1.f};
+    uint32_t pg[kMostGroups];
+    uint64_t pid[kMostGroups];
     for (uint32_t g = 0; g < s.groups; g++) {
-        uint32_t n = game::rd<uint16_t>(game::rd<uintptr_t>(st + 0x18 + 8 * g) + 0x6C);
-        bool same = g < f.layout.groups.size() && f.layout.groups[g] == n && src + n <= f.bones.size();
-        // the body's own skeleton (group 0) maps by index as far as both reach; a garment only if it's the same one
-        uint32_t take = same ? n : (g == 0 && !f.layout.groups.empty() ? std::min<uint32_t>(n, f.layout.groups[0]) : 0);
+        pid[g] = game::rd<uintptr_t>(st + 0x18 + 8 * g);
+        pg[g] = game::rd<uint16_t>(pid[g] + 0x6C);
+    }
+    int32_t fresh[kMostGroups];
+    const int32_t* to = sl.to;
+    bool same = s.groups == sl.groups;  // the map made for this skeleton still goes for it while its parts are the same: a stand-in that got its
+    for (uint32_t g = 0; same && g < s.groups; g++) same = pid[g] == sl.pid[g];  // outfit since (look.cpp) has others at the same count
+    if (!same) { mapGroups(s.groups, pg, pid, L, fresh, sl.dressed); to = fresh; }  // no map made for this skeleton yet: one now
+    uint32_t at = 0;
+    uint32_t roff[kMostGroups];
+    for (size_t g = 0; g < L.groups.size(); g++) { roff[g] = at; at += L.groups[g]; }
+    uint32_t b = 0;
+    for (uint32_t g = 0; g < s.groups; g++) {
+        uint32_t n = pg[g];
+        int32_t r = to[g];
+        uint32_t take = 0, src = 0;
+        if (r >= 0 && (size_t)r < L.groups.size() && (g == 0 || L.groups[r] == n)) {  // a garment only while it is still the one mapped
+            take = std::min<uint32_t>(n, L.groups[r]);
+            src = roff[r];
+            if ((size_t)(src + take) > f.bones.size()) take = 0;
+        }
         for (uint32_t i = 0; i < take; i++) {
             uint32_t bi = b + i;
             if (s.slots[bi] == -1) continue;
             const Bone& o = f.bones[src + i];
             uint16_t pc = rec[bi * 6], qc = rec[bi * 6 + 1];
-            if (o.qs && !(qc & 0x8000) && !u.shared(qc)) memcpy(fr + qc, o.qs == kDefault ? (const void*)ones : &o.q, 16);
+            if (o.qs && !(qc & 0x8000) && !u.shared(qc)) {
+                if (g_cfg.mark && g >= 1) {  // the dev command "mark": every bone of every garment turned the same way, to see what follows them
+                    const float turned[4] = {0.f, 0.f, 0.966f, 0.259f};
+                    memcpy(fr + qc, turned, 16);
+                } else if (o.qs == kDefault && unset == 1) {
+                    float q[4], p[4];
+                    restOf(st, bi, q, p);
+                    memcpy(fr + qc, q, 16);
+                } else if (o.qs == kDefault && g_cfg.keepDefault) {  // left as the engine has it: what it simulates on the bone (hair, cloth, springs) writes into these channels before the pose
+                } else memcpy(fr + qc, o.qs == kDefault ? (const void*)ones : &o.q, 16);
+            }
             if (o.ps && !(pc & 0x8000) && !u.shared(pc)) {
-                if (o.ps == kDefault) memcpy(fr + pc, ones, 16);
+                if (o.ps == kDefault && unset == 1) {
+                    float q[4], p[4];
+                    restOf(st, bi, q, p);
+                    memcpy(fr + pc, p, 16);
+                } else if (o.ps == kDefault && g_cfg.keepDefault) {  // the same
+                } else if (o.ps == kDefault) memcpy(fr + pc, ones, 16);
                 else {
                     if (isDefault(fr + pc)) fr[pc + 3] = 0;
-                    memcpy(fr + pc, &o.p, 12);
+                    V3 lifted = o.p;
+                    if (g_cfg.lift != 0.f && bi == 0) lifted.z += g_cfg.lift;  // the root bone of the body: the whole recording raised
+                    memcpy(fr + pc, &lifted, 12);
                 }
             }
         }
+        if (g_cfg.garmentBind)  // bones the recording has no counterpart for are left unset, which makes the game pose them
+            for (uint32_t i = take; i < n; i++) {  // as the model rests, with this body: not to its own animation, which goes with another
+                uint32_t bi = b + i;
+                if (s.slots[bi] == -1) continue;
+                uint16_t pc = rec[bi * 6], qc = rec[bi * 6 + 1];
+                if (unset == 0) {  // the pose routine's write: the marker, by which the routine poses the bone as the model rests
+                    if (!(qc & 0x8000) && !u.shared(qc)) memcpy(fr + qc, ones, 16);
+                    if (!(pc & 0x8000) && !u.shared(pc)) memcpy(fr + pc, ones, 16);
+                } else {  // a copy out of the frame: the rest pose, as the routine poses the bone (what the engine has there goes with
+                    // the stand-in's own animation, and a shirt hung from a body in another pose: a belly through the shirt, in game 2026-12-23)
+                    float q[4], p[4];
+                    restOf(st, bi, q, p);
+                    if (!(qc & 0x8000) && !u.shared(qc)) memcpy(fr + qc, q, 16);
+                    if (!(pc & 0x8000) && !u.shared(pc)) memcpy(fr + pc, p, 16);
+                }
+            }
         b += n;
-        if (g < f.layout.groups.size()) src += f.layout.groups[g];
     }
 }
 
@@ -124,31 +325,538 @@ static Slot* find(uintptr_t st) {
         if (g_slots[i].state.load(std::memory_order_relaxed) == st) return &g_slots[i];
     return nullptr;
 }
-static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec) {
+static std::atomic<uint32_t> kindreded{0};
+// ---- the jobs of a skeleton's pass (the image, 2026-12-23: the scheduler game+0x48B4840, the enqueuers 0x48ADBA0 and 0x48AA100,
+// the copy job 0x48ADB00, the pose job 0x48AB3F0)
+// The frames of a pass are cut from a pool in one block (0x55D4450: each of a frame's bytes), and a copy job makes one of them
+// from another (its job: the destination +0x28, the source +0x30, a table of pairs source > destination +0x38, "the whole buffer"
+// +0x40, "filled first" +0x48, the size +0x50). The pose job's frame (+0x28) is one of them; the job goes with its skeleton
+// (+0x30) and channel table (+0x38) into the pose routine. A job names its body by the record its timing goes to (the pointer
+// +0x58 or +0x40, less 0xB0).
+// Nothing is written through an address remembered from an earlier pass. The block goes back to the pool and is cut again, and an
+// early write through a remembered frame wrote a body's pose over the engine's job structures: their pointers became floats, and the
+// game went down seven times (larp's crashes.log: a read in the pose job at +0x1E, in the copy job at +0x2E, in the pose routine at
+// +0x49). A copy job's own source and the pose job's own table are exact for the body's frame of the pass, and only those are
+// written through, and only to the source of a copy the pass makes out of its pose frame (the job trace, 2026-12-23).
+static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred, int unset, bool replayOnly);
+std::atomic<int> earlyOn{1};        // earlyc: 1 the recording goes into the copies a pass made out of the pose frame, at the pose job (the commit: the frame's own table); 2 before the copies too, by the table of the pass before (the test); 0 off. In game, 2026-12-23: with the recording in the copies the hair and the cloth sit as they should
+std::atomic<bool> poseRest{false};   // the test prest: the pose routine's write puts the rest pose where the recording has nothing, not the "unset" marker
+std::atomic<int> earlyUnset{2};     // the test eraw: what a channel takes there where the recording has nothing for the bone (2 what the engine has: the default; 1 the rest pose; 0 the marker)
+// Where the table of a pass comes from (the image, seen in game 2026-12-23): the pose job's table is `*(body + 0x88) + 0x20`
+// (0x5089470 gives body + 0x88), and it is made again by the enqueuer of the pose job, after the copy jobs are put on: at every copy
+// of every body the animation component still held the state that has it made again (199,491 of about 214,000). So a copy job can
+// know the table of the pass before only, and a body's table gives way to another of another layout (of 626 channels 2 alike and 332
+// moved) 73 times in three minutes: a write before the copies scattered the recording over other channels, and the body's frame kept
+// it. The recording goes into the copies at the pose job therefore, by the frame's own table.
+static void noteJob(Slot& s, uintptr_t st, uintptr_t frame, uintptr_t rec, uint32_t bytes) {  // behind a count: the copy job's hook reads on another thread
+    s.jobSeq.fetch_add(1, std::memory_order_acq_rel);
+    s.jobSt.store(st, std::memory_order_relaxed);
+    s.jobFrame.store(frame, std::memory_order_relaxed);
+    s.jobRec.store(rec, std::memory_order_relaxed);
+    s.jobBytes.store(bytes, std::memory_order_relaxed);
+    s.jobSeq.fetch_add(1, std::memory_order_release);
+}
+static bool jobFrameOf(const Slot& s, uintptr_t& st, uintptr_t& frame, uintptr_t& rec, uint32_t& bytes) {
+    for (int tries = 0; tries < 16; tries++) {
+        uint32_t a = s.jobSeq.load(std::memory_order_acquire);
+        if (a & 1) { YieldProcessor(); continue; }
+        st = s.jobSt.load(std::memory_order_relaxed);
+        frame = s.jobFrame.load(std::memory_order_relaxed);
+        rec = s.jobRec.load(std::memory_order_relaxed);
+        bytes = s.jobBytes.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (s.jobSeq.load(std::memory_order_acquire) == a) return st && frame && rec && bytes;
+    }
+    return false;
+}
+static Slot* findByOwner(uintptr_t owner) {
+    if (!owner) return nullptr;
+    int top = g_top.load(std::memory_order_acquire);
+    for (int i = 0; i < top; i++)
+        if (g_slots[i].owner.load(std::memory_order_relaxed) == owner) return &g_slots[i];
+    return nullptr;
+}
+// ---- the look at the jobs (the dev command "jtrace"): a line for each job of a body held, the first n after the command
+std::atomic<int> g_jtrace{0};
+std::atomic<uint32_t> animLodFixed{0};  // lod.cpp: the detail of an animation object set back to 0
+std::atomic<uint32_t> g_jobs[16]{};  // counted since the command: [0] pose jobs; [1] passes with a fill, found at the pose job; [2] the
+                                     // others; [3] fills known as they ran; [4] whole copies a pass makes out of its pose frame; [5] of them
+                                     // written before the copy (the test earlyc 2); [6] passed by, another way; [7] not known as they ran;
+                                     // [8] copies by a table; [9] passed by: the frame is not as large as the one the table is for; [10] passed
+                                     // by: no table yet; [11] passed by: the body is not replaying; [12] passes committed at the pose job;
+                                     // [13] copies committed; [14] the pose job's table not the one read from the body (0, or the reading is
+                                     // wrong); [15] a table gives way
+static bool traceTake() {
+    int left = g_jtrace.load(std::memory_order_relaxed);
+    while (left > 0)
+        if (g_jtrace.compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) return true;
+    return false;
+}
+void jtraceStatus() {
+    logf("jobs of the bodies held since the count began: pose jobs %u, of the passes %u with a fill and %u without, the fill known as it ran %u; whole copies made out of the pose frame before the pose job %u: not known as they ran %u, passed by: the frame of another size than the table's %u, no table yet %u, the body not replaying %u, another way %u, written before the copy %u (the test); passes committed at the pose job %u, copies committed %u; copies by a table %u; tables giving way %u, the body's table not the pose job's %u; unset channels in the copies take %s; in the pose routine's write %s; skeletons seen holding a value that is no number or too large %u",
+         g_jobs[0].load(), g_jobs[1].load(), g_jobs[2].load(), g_jobs[3].load(), g_jobs[4].load(), g_jobs[7].load(), g_jobs[9].load(), g_jobs[10].load(), g_jobs[11].load(), g_jobs[6].load(), g_jobs[5].load(),
+         g_jobs[12].load(), g_jobs[13].load(), g_jobs[8].load(), g_jobs[15].load(), g_jobs[14].load(),
+         earlyUnset.load() == 1 ? "the rest pose" : earlyUnset.load() == 2 ? "what the engine has" : "the marker", poseRest.load() ? "the rest pose" : "the unset marker", g_badBones.load());
+}
+// ---- what the bodies' passes cost (the dev command "jslots"): since the count began, per body the pose jobs a second and the
+// detail its animation object goes by. A pass is where the recording goes into the frame and the copies; the expressions of a body
+// held are let run every frame (its detail held at 0), and a body posed twice or five times a second gives them a pose that jumps.
+std::atomic<double> g_countSince{0};
+static double g_slotsSince = 0;
+void countBegin() {
+    double now = nowSec();
+    g_countSince.store(now, std::memory_order_relaxed);
+    g_slotsSince = now;
+    int top = g_top.load(std::memory_order_acquire);
+    for (int i = 0; i < top; i++) g_slots[i].poses.store(0, std::memory_order_relaxed);
+}
+void jslotsStatus() {
+    double now = nowSec(), since = g_slotsSince > 0 ? g_slotsSince : g_countSince.load(std::memory_order_relaxed);
+    double seconds = since > 0 ? now - since : 0.0;
+    if (seconds < 0.5) seconds = 0.5;
+    static const char* bands[5] = {"under 5", "5 to 10", "10 to 20", "20 to 40", "40 and more"};
+    uint32_t table[5][5] = {};
+    int top = g_top.load(std::memory_order_acquire), bodies = 0;
+    float worst = 0.f;
+    for (int i = 0; i < top; i++) {
+        uint32_t n = g_slots[i].poses.load(std::memory_order_relaxed);
+        if (!n) continue;
+        float hz = (float)(n / seconds);
+        g_slots[i].hz.store(hz, std::memory_order_relaxed);
+        bodies++;
+        int band = hz < 5.f ? 0 : hz < 10.f ? 1 : hz < 20.f ? 2 : hz < 40.f ? 3 : 4, lod = g_slots[i].animLod.load(std::memory_order_relaxed);
+        if (lod > 4) lod = 4;
+        table[band][lod]++;
+        worst = std::max(worst, hz);
+    }
+    logf("the bodies' passes in %.0f s: %d bodies with pose jobs; passes a second by the detail of their animation object (0 best):", seconds, bodies);
+    for (int band = 0; band < 5; band++)
+        logf("  %-10s a second: detail 0 %3d, 1 %3d, 2 %3d, 3 %3d, 4 %3d", bands[band], table[band][0], table[band][1], table[band][2], table[band][3], table[band][4]);
+    logf("  the most: %.0f a second; the animation detail set right %u times (animlod)", worst, animLodFixed.load());
+    int said = 0;
+    for (int i = 0; i < top && said < 16; i++) {
+        uint32_t n = g_slots[i].poses.load(std::memory_order_relaxed);
+        uint32_t lod = g_slots[i].animLod.load(std::memory_order_relaxed);
+        if (!n || !lod) continue;
+        said++;
+        logf("  slot %d: %.0f passes a second, its animation detail %u, it replays %d", i, (double)(n / seconds), lod, g_slots[i].replay.load(std::memory_order_acquire) ? 1 : 0);
+    }
+    g_slotsSince = now;
+    for (int i = 0; i < top; i++) g_slots[i].poses.store(0, std::memory_order_relaxed);
+}
+static const char* roleNames(int role) {
+    static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
+    return role >= 0 && role < 5 ? names[role] : "?";
+}
+using JobFn = uintptr_t (*)(uintptr_t);
+static JobFn g_origCopyJob, g_origPoseJob;
+// A look at the skeleton as a pass and what came after it left it (on with the diagnostics): the bones' matrices are posed bones of
+// 0x30 bytes twice over and 0x30 more; a float in them that is no number, or larger than any bone's place, is logged with its bone
+// (what the stretched polygons of the user come from is to show itself so). Counted for "jtrace".
+std::atomic<uint32_t> g_badBones{0};
+static void bonesLook(Slot& s, uintptr_t st) {
+    Skel k;
+    if (!skel(st, k) || !k.posed) return;
+    uintptr_t arr = game::rd<uintptr_t>(st);
+    if (!arr) return;
+    uint32_t bytes = (uint32_t)k.posed * 0x60 + 0x30;
+    const uint8_t* a = (const uint8_t*)arr;
+    for (uint32_t i = 0; i + 4 <= bytes; i += 4) {
+        if (i >= k.posed * 0x30 && i < k.posed * 0x30 + 0x30) continue;  // the 0x30 between the two sets of matrices
+        if (i % 0x30 == 0x1C) continue;  // a bone's name (a hash): the word at +0x1C of its entry, no float (seen in game 2026-12-23)
+        uint32_t u;
+        memcpy(&u, a + i, 4);
+        float f;
+        memcpy(&f, &u, 4);
+        // a bone's first matrices hold places of metres: a value farther than 20 m in one is a bone thrown off (the stretched skin
+        // and cloth of the user's pictures, 2026-12-23); the second set may hold the world's own places
+        if (std::isfinite(f) && std::abs(f) <= (i < k.posed * 0x30 ? 20.f : 10000.f)) continue;
+        g_badBones.fetch_add(1, std::memory_order_relaxed);
+        static std::atomic<double> saidAt{0};
+        double now = nowSec(), was = saidAt.load(std::memory_order_relaxed);
+        if (now - was < 0.5 || !saidAt.compare_exchange_strong(was, now)) return;
+        uint32_t entry = i / 0x30, side = entry >= k.posed ? 1 : 0, e = side ? entry - k.posed - 1 : entry;  // the first matrices, then 0x30 more, then the second
+        uint32_t b = 0, n = 0, name = 0;
+        while (b < k.bones && n <= e) n += k.slots[b++] != -1;
+        if (n > e && b) { b--; const float* r = boneRecord(st, b); if (r) memcpy(&name, (const uint8_t*)r + 0x1C, 4); }
+        logf("the skeleton of the body in slot %d (posed %u, %u passes a second of late, its animation detail %u) holds a value that is no number or too large: at byte %u of its bones (the %s matrices, entry %u: bone %u, its name 0x%08X), 0x%08X; it replays %d",
+             (int)(&s - g_slots), k.posed, (unsigned)(s.hz.load(std::memory_order_relaxed)), (unsigned)s.animLod.load(std::memory_order_relaxed), i, side ? "second" : "first", entry,
+             n > e ? b : 0xFFFFFFFFu, name, u, s.replay.load(std::memory_order_acquire) ? 1 : 0);
+        return;
+    }
+}
+// The pass makes its copies out of the pose frame before the pose job, and hair, lashes and cloth are worked out from such copies
+// (Modmee hooks this job for the same reason): with the recording written into the frame inside the pose job only, they held the
+// stand-in's own animation ("nopose 1 and everything is in its place", the user, 2026-12-23). So the recording goes into them at the
+// pose job (the commit, hkPoseJob). Here the pass is only known and counted, and with the test earlyc 2 the recording is written into
+// the frame before the copies, by the table of the pass before.
+static uintptr_t hkCopyJob(uintptr_t job) {
+    if (!g_top.load(std::memory_order_relaxed)) return g_origCopyJob(job);
+    Slot* s = nullptr;
+    uintptr_t dst = 0, st = 0;
+    uint32_t size = 0;
+    const uint16_t* use = nullptr;
+    bool after = false;
+    int role = 0;
+    __try {
+        dst = *(uintptr_t*)(job + 0x28);
+        uintptr_t src = *(uintptr_t*)(job + 0x30), map = *(uintptr_t*)(job + 0x38), perf = *(uintptr_t*)(job + 0x58);
+        size = *(uint32_t*)(job + 0x50);
+        bool full = *(uint8_t*)(job + 0x40) != 0, zero = *(uint8_t*)(job + 0x48) != 0;
+        s = findByOwner(perf ? perf - 0xB0 : 0);
+        if (!s) return g_origCopyJob(job);
+        uintptr_t last = 0, rec = 0;
+        uint32_t tbytes = 0;
+        bool have = jobFrameOf(*s, st, last, rec, tbytes);  // the skeleton, the frame, the table and its frame's bytes, of the body's last pose job
+        bool own = have && rec && st == s->state.load(std::memory_order_relaxed);
+        // What the copy is in the pass: 0 other; 1 its fill (a whole copy out of the buffer the frame was filled from the pass
+        // before); 2 out of the pose frame as the fill named it; 3 out of the last pose frame, as large as a frame; 4 out of a buffer
+        // a whole copy of the body wrote since its last pose job.
+        if (src && dst != src) {
+            AcquireSRWLockExclusive(&s->jobLock);
+            if (full && src == s->fromBuffer) {
+                role = 1;
+                s->passFill = dst;
+            } else if (src == s->passFill) {
+                role = 2;
+            } else if (full && own && src == last && tbytes == size) {
+                role = 3;
+            }
+            for (uint32_t k = 0; !role && k < s->ringN && k < 8; k++) {
+                const Slot::Whole& w = s->ring[k];
+                if (own && w.dst == src && w.size == tbytes && (full ? w.size == size : true)) role = 4;
+            }
+            if (full) {
+                Slot::Whole& w = s->ring[s->ringN & 7];
+                w.dst = dst;
+                w.src = src;
+                w.size = size;
+                w.role = role;
+                s->ringN = (s->ringN + 1) & 7;
+            } else {
+                g_jobs[8].fetch_add(1, std::memory_order_relaxed);
+            }
+            ReleaseSRWLockExclusive(&s->jobLock);
+        }
+        bool out = role >= 2 && role <= 4;
+        bool fits = own && tbytes && (full ? tbytes == size : true);
+        bool replay = s->replay.load(std::memory_order_acquire);
+        bool test = earlyOn.load(std::memory_order_relaxed) == 2;
+        use = (const uint16_t*)rec;
+        bool written = false;
+        if (out && full) g_jobs[4].fetch_add(1, std::memory_order_relaxed);
+        if (out && fits && replay && test) {
+            written = handleGuarded(s, st, (uint8_t*)src, use, false, earlyUnset.load(std::memory_order_relaxed), true);
+            if (written) g_jobs[5].fetch_add(1, std::memory_order_relaxed);
+        }
+        if (out) g_jobs[!replay ? 11 : !have ? 10 : !fits ? 9 : 6].fetch_add(1, std::memory_order_relaxed);
+        if (role == 1 && fits && replay && test) after = true;
+        if (traceTake()) {
+            char pairs[200] = "";
+            if (map && !full) {  // the table: its count (u16), then 8 u16 an entry, four pairs source > destination, then one more count
+                const uint16_t* m = (const uint16_t*)map;
+                uint32_t n = m[0];
+                int at = 0;
+                for (uint32_t e = 0; e < n && e < 2; e++)
+                    for (int p = 0; p < 4; p++)
+                        at += snprintf(pairs + at, sizeof pairs - at, "%s%x>%x", p || e ? "," : "", m[1 + e * 8 + p * 2], m[2 + e * 8 + p * 2]);
+                logf("job: copy of the body in slot %d: dst %p, src %p, %s the pose frame; the table %p of %u entries (then %u), its pairs %s; size %u (the table's frame %u); the whole buffer %d, filled first %d; the pass: %s%s%s",
+                     (int)(s - g_slots), (void*)dst, (void*)src, have ? (src == last ? "src is" : dst == last ? "dst is" : "neither is") : "not known against",
+                     (void*)map, n, m[1 + n * 8], pairs, size, tbytes, full ? 1 : 0, zero ? 1 : 0, roleNames(role),
+                     written ? ", the recording written into the source first" : "", after ? ", the recording goes into it after the fill" : "");
+            } else
+                logf("job: copy of the body in slot %d: dst %p, src %p, %s the pose frame; the table %p; size %u (the table's frame %u); the whole buffer %d, filled first %d; the pass: %s%s%s",
+                     (int)(s - g_slots), (void*)dst, (void*)src, have ? (src == last ? "src is" : dst == last ? "dst is" : "neither is") : "not known against",
+                     (void*)map, size, tbytes, full ? 1 : 0, zero ? 1 : 0, roleNames(role),
+                     written ? ", the recording written into the source first" : "", after ? ", the recording goes into it after the fill" : "");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    uintptr_t r = g_origCopyJob(job);
+    if (after) {  // the test earlyc 2: the frame of the pass is filled
+        __try {
+            if (s->replay.load(std::memory_order_acquire) && use && handleGuarded(s, st, (uint8_t*)dst, use, false, earlyUnset.load(std::memory_order_relaxed), true)) g_jobs[5].fetch_add(1, std::memory_order_relaxed);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    return r;
+}
+// The body's own pose jobs only. A body known by its bones (findKindred) was taken for it until build 60, and that knew any pose
+// job that reads a frame of the address a body's pose frame had (frames are pooled) and has as many groups: in 13 s of the trace
+// of 2026-12-23 (the camera turning) it gave 40 pose jobs of other skeletons to three bodies, with their tables and their records,
+// and the copies of those bodies were written by a table of another frame: stretched polygons, and a write past a smaller frame.
+static uintptr_t hkPoseJob(uintptr_t job) {
+    if (!g_top.load(std::memory_order_relaxed)) return g_origPoseJob(job);
+    __try {
+        uintptr_t frame = *(uintptr_t*)(job + 0x28), st = *(uintptr_t*)(job + 0x30), perf = *(uintptr_t*)(job + 0x40);
+        const uint16_t* rec = (const uint16_t*)*(uintptr_t*)(job + 0x38);
+        Slot* s = frame && rec && st ? find(st) : nullptr;
+        if (s) {
+            if (perf) s->owner.store(perf - 0xB0, std::memory_order_relaxed);
+            g_jobs[0].fetch_add(1, std::memory_order_relaxed);
+            s->poses.fetch_add(1, std::memory_order_relaxed);
+            if (perf) {  // the detail its animation object goes by: the jobs of a pass are made by it (0x74780 reads it at +0x10 of the object)
+                uintptr_t anim = perf - 0xB0 - 0x38;
+                if (anim > 0x40) s->animLod.store(*(const uint8_t*)(anim + 0x10), std::memory_order_relaxed);
+            }
+            if (g_cfg.diagnostics) bonesLook(*s, st);  // the skeleton as the pass before and what followed it left it
+            if (perf) {  // the table of the pass is the body's: *(body + 0x88) + 0x20 (0 if not: then the reading of it is wrong)
+                uintptr_t cur = game::rd<uintptr_t>(perf - 0xB0 + 0x88);
+                if (cur + 0x20 != (uintptr_t)rec) g_jobs[14].fetch_add(1, std::memory_order_relaxed);
+            }
+            // The pass is done. Its frame is known for certain now: what filled it (the last whole copy that wrote it) names the
+            // buffer the next pass is filled from and the bytes of its frame, and the whole copies made out of it are counted,
+            // known as they ran or not.
+            bool found = false;
+            uint32_t fillKnown = 0, drains = 0, drainsKnown = 0, bytes = s->jobBytes.load(std::memory_order_relaxed);
+            uintptr_t made[8] = {};
+            uint32_t madeBytes[8] = {}, madeN = 0;
+            AcquireSRWLockExclusive(&s->jobLock);
+            for (uint32_t n = 0; n < s->ringN && n < 8; n++) {
+                const Slot::Whole& w = s->ring[n];
+                if (w.src == frame && w.dst != frame && w.size) {
+                    drains++;
+                    if (w.role >= 2 && w.role <= 4) drainsKnown++;
+                    if (madeN < 8) {
+                        made[madeN] = w.dst;
+                        madeBytes[madeN] = w.size;
+                        madeN++;
+                    }
+                }
+                if (w.dst == frame && w.src && w.src != frame) {
+                    s->fromBuffer = w.src;
+                    bytes = w.size;
+                    found = true;
+                    if (w.role == 1) fillKnown++;
+                }
+            }
+            s->passFill = 0;
+            s->ringN = 0;
+            ReleaseSRWLockExclusive(&s->jobLock);
+            uintptr_t oldRec = s->jobRec.load(std::memory_order_relaxed);
+            uint32_t oldBytes = s->jobBytes.load(std::memory_order_relaxed);
+            noteJob(*s, st, frame, (uintptr_t)rec, bytes);
+            g_jobs[found ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
+            g_jobs[3].fetch_add(fillKnown, std::memory_order_relaxed);
+            g_jobs[7].fetch_add(drains - drainsKnown, std::memory_order_relaxed);
+            bool replay = s->replay.load(std::memory_order_acquire);
+            // The commit: the copies the pass made out of this frame are what hair, lashes and cloth are worked out from, and they
+            // were made before this job. The frame's table is known for certain now: every such copy, as large as the frame, is
+            // written where it was made, with the recording. Nothing is written by a table of another pass.
+            uint32_t committed = 0;
+            if (replay && bytes && earlyOn.load(std::memory_order_relaxed) >= 1)
+                for (uint32_t n = 0; n < madeN; n++)
+                    if (madeBytes[n] == bytes && handleGuarded(s, st, (uint8_t*)made[n], rec, false, earlyUnset.load(std::memory_order_relaxed), true)) committed++;
+            if (committed) {
+                g_jobs[12].fetch_add(1, std::memory_order_relaxed);
+                g_jobs[13].fetch_add(committed, std::memory_order_relaxed);
+                earlyBy.fetch_add(committed, std::memory_order_relaxed);
+            }
+            if (g_cfg.diagnostics && oldRec && ((uintptr_t)rec != oldRec || bytes != oldBytes)) {  // a body's table gives way to another: said once a second
+                g_jobs[15].fetch_add(1, std::memory_order_relaxed);
+                static std::atomic<double> saidAt{0};
+                double now = nowSec(), was = saidAt.load(std::memory_order_relaxed);
+                if (now - was > 1 && saidAt.compare_exchange_strong(was, now))
+                    logf("the table of the body in slot %d gives way to another: %p (a frame of %u bytes) to %p (%u)", (int)(s - g_slots), (void*)oldRec, oldBytes, (void*)rec, bytes);
+            }
+            if (traceTake())
+                logf("job: pose of the body in slot %d: skeleton %p, frame %p, table %p (a frame of %u bytes), its record %p; it replays %d, the fill of its pass %s, its whole copies out of the frame %u (%u known as they ran), committed %u",
+                     (int)(s - g_slots), (void*)st, (void*)frame, (void*)rec, bytes, (void*)(perf ? perf - 0xB0 : 0), replay ? 1 : 0,
+                     found ? "found" : "not found", drains, drainsKnown, committed);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return g_origPoseJob(job);
+}
+static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred = false, int unset = 0, bool replayOnly = false) {
     thread_local std::unique_ptr<Uses> uses;
     if (!uses) uses = std::make_unique<Uses>();
+    if (kindred && !s->replay.load(std::memory_order_acquire)) return;  // a copy is only played into, never taken a pose from
     if (s->replay.load(std::memory_order_acquire)) {
+        if (kindred && kindreded.fetch_add(1, std::memory_order_relaxed) == 0) logf("the engine poses this body's bones once more in copies: the recording's pose goes into them too");
         AcquireSRWLockShared(&s->lock);
-        if (s->replay) { write(*s, st, frame, rec, *uses); replayed++; }
+        if (s->replay) { s->frameAddr.store((uintptr_t)frame, std::memory_order_relaxed); write(*s, st, frame, rec, *uses, unset); replayed++; }
         ReleaseSRWLockShared(&s->lock);
-    } else if (s->want.load(std::memory_order_acquire)) {
+    } else if (!replayOnly && s->want.load(std::memory_order_acquire)) {  // an early write never takes a capture
         AcquireSRWLockExclusive(&s->lock);
-        if (s->want) { capture(*s, st, frame, rec, *uses); s->want = false; s->done = true; captured++; }
+        if (s->want) { s->frameAddr.store((uintptr_t)frame, std::memory_order_relaxed); capture(*s, st, frame, rec, *uses); s->want = false; s->done = true; captured++; }
         ReleaseSRWLockExclusive(&s->lock);
     }
 }
-static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec) {
-    __try { handle(s, st, frame, rec); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred, int unset, bool replayOnly) {
+    __try { handle(s, st, frame, rec, kindred, unset, replayOnly); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The engine poses the same bones once more into copies (the animation director's own frame among them), and hair, lashes and cloth
+// are worked out from those: left to the engine they showed the body's own idle animation while the body stood in the clip's pose
+// ("two bodies at once", seen in game, 2026-12-23). The first argument of such an evaluation is not the skeleton the slot follows,
+// but it holds the same groups' bone data: by them the body is known.
+// ... but it holds the same groups' bone data (their addresses), by which alone it is known since build 61: by the sizes of the
+// groups and the frame's address it was known before, and frames are pooled.
+static Slot* findKindred(uintptr_t st, uintptr_t frame) {
+    uint32_t n = 0;
+    if (!game::safeRead((void*)(st + 0x14), &n, 4) || !n || n >= kMostGroups) return nullptr;
+    uintptr_t id[kMostGroups];
+    if (!game::safeRead((void*)(st + 0x18), id, n * 8)) return nullptr;
+    int top = g_top.load(std::memory_order_acquire);
+    for (int i = 0; i < top; i++) {
+        Slot& s = g_slots[i];
+        if (!s.replay.load(std::memory_order_acquire) || s.groups != n) continue;
+        bool same = true;
+        for (uint32_t g = 0; same && g < n; g++) same = s.pid[g] == id[g];
+        if (same) return &s;
+    }
+    return nullptr;  // not by the frame's address alone: frames are pooled, and that gave other bodies' evaluations a body's recording (builds 41 to 60)
+}
+// ---- the trace: what evaluates and copies the bones of the bodies held (the dev command "ptrace")
+static std::atomic<double> g_traceUntil{0};
+static std::atomic<bool> g_traceOn{false};
+static std::atomic<uint32_t> g_eval[5][3];   // per place the pose routine is called from: not a body held, the body, a copy of it
+static std::atomic<uint32_t> g_copy[4][3];   // per place the copying is called from: of other bones, from a held body's bones, into them
+// The sources the copies read from (the trace): each place met, how often, and whether the body's skeleton or its bones are
+// named near it (which container of the body's it is)
+struct Source { std::atomic<uintptr_t> at{0}; std::atomic<uint32_t> n{0}; };
+static Source g_sources[16384];
+static size_t sourceSlot(uintptr_t src) {
+    size_t h = (size_t)((src >> 6) * 2654435761u) & 16383;
+    for (int k = 0; k < 32; k++, h = (h + 1) & 16383) {
+        uintptr_t cur = g_sources[h].at.load(std::memory_order_relaxed);
+        if (cur == src) return h;
+        if (cur == 0 && g_sources[h].at.compare_exchange_strong(cur, src)) return h;
+    }
+    return 16383;
+}
+static std::atomic<uintptr_t> g_traceBody{0}, g_traceArr{0}, g_traceFrame{0}, g_traceRec{0};
+static const uint32_t kPoseSites[4] = {0x48AB43B, 0x4DA56C8, 0x2BB4569, 0x329766};  // the pose job, 4DA5670, 2BB4390, 329710
+static const uint32_t kCopySites[3] = {0x48ADB6E, 0x2BB3F47, 0x907D9};               // the copy job, the job of the expressions, 90720
+static int siteOf(uint32_t rva, const uint32_t* sites, int n) {
+    for (int i = 0; i < n; i++)
+        if (sites[i] == rva) return i;
+    return n;
+}
+using CopyFn = void (*)(uintptr_t, uintptr_t, uintptr_t, uint32_t, int8_t, int8_t);
+static CopyFn g_origCopy;
+static void hkCopy(uintptr_t dst, uintptr_t src, uintptr_t map, uint32_t size, int8_t full, int8_t zero) {
+    if (g_traceOn.load(std::memory_order_relaxed)) {
+        if (src) g_sources[sourceSlot(src)].n.fetch_add(1, std::memory_order_relaxed);
+        int site = siteOf((uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base), kCopySites, 3);
+        int what = 0;
+        for (int i = 0; i < g_top.load(std::memory_order_relaxed) && !what; i++) {
+            Slot& s = g_slots[i];
+            if (!s.replay.load(std::memory_order_relaxed) || !s.groups) continue;
+            uintptr_t arr = s.arr.load(std::memory_order_relaxed);
+            if (src >= arr && src < arr + 0x60ULL * s.bones) what = 1;
+            else if (dst >= arr && dst < arr + 0x60ULL * s.bones) what = 2;
+        }
+        g_copy[site][what].fetch_add(1, std::memory_order_relaxed);
+    }
+    g_origCopy(dst, src, map, size, full, zero);
+}
+static void traceDone() {
+    logf("trace: evaluations of bones in %.0f s: the pose job %u (a body held %u, a copy of it %u), 4DA5670 %u (%u, %u), 2BB4390 %u (%u, %u), 329710 %u (%u, %u), other %u (%u, %u)",
+         nowSec() - (g_traceUntil.load(std::memory_order_relaxed) - g_cfg.traceSeconds), g_eval[0][0].load(), g_eval[0][1].load(), g_eval[0][2].load(), g_eval[1][0].load(), g_eval[1][1].load(), g_eval[1][2].load(),
+         g_eval[2][0].load(), g_eval[2][1].load(), g_eval[2][2].load(), g_eval[3][0].load(), g_eval[3][1].load(), g_eval[3][2].load(), g_eval[4][0].load(), g_eval[4][1].load(), g_eval[4][2].load());
+    {  // where the copies read from: the body followed by the trace names its skeleton and its bones near a source, or not
+        uintptr_t S = g_traceBody.load(std::memory_order_relaxed), arr = g_traceArr.load(std::memory_order_relaxed);
+        static std::atomic<uint32_t> saidHits{0};
+        uint32_t distinct = 0, said = 0;
+        for (auto& t : g_sources) {
+            uintptr_t src = t.at.load(std::memory_order_relaxed);
+            uint32_t n = t.n.load(std::memory_order_relaxed);
+            if (!src || !n || n < 3) continue;
+            distinct++;
+            if (said >= 14) continue;
+            intptr_t off = 0;
+            int kind = 0;
+            for (intptr_t d = -0x3000; d <= 0x3000 && !kind; d += 0x1000) {  // a page of the source's surroundings at a time
+                uint8_t b[0x1000 + 8];
+                bool ok = false;
+                __try { memcpy(b, (void*)(src + d), sizeof b); ok = true; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                if (!ok) continue;
+                for (size_t q = 0; q + 8 <= sizeof b; q += 8) {
+                    uintptr_t v;
+                    memcpy(&v, b + q, 8);
+                    if ((S && v == S) || (arr && v == arr)) { kind = v == S ? 1 : 2; off = d + (intptr_t)q; break; }
+                }
+            }
+            if (kind) {
+                said++;
+                float mean[2] = {0.f, 0.f};
+                int cnt[2] = {0, 0};
+                for (int lay = 0; lay < 2; lay++)
+                    for (int r = 0; r < 48; r++) {  // the heights of the first 48 transforms, read two ways: a position each 32 bytes, and one at +16
+                        float f[4];
+                        if (game::safeRead((void*)(src + r * 32 + lay * 16), f, 16) && std::isfinite(f[0]) && std::isfinite(f[1]) && std::isfinite(f[2]) && std::abs(f[0]) < 50.f && std::abs(f[1]) < 50.f && std::abs(f[2]) < 50.f) { mean[lay] += f[2]; cnt[lay]++; }
+                    }
+                logf("trace: a copy reads from %p, %u times: the body's %s is at that %+.0f bytes; the mean height of its first transforms: %.2f (as pos each 32 B), %.2f (at +16); the lift now %.1f", (void*)src, n, kind == 1 ? "skeleton" : "bones", (double)off,
+                     cnt[0] ? mean[0] / cnt[0] : 0.f, cnt[1] ? mean[1] / cnt[1] : 0.f, (double)g_cfg.lift);
+            }
+        }
+        logf("trace: the body %p, its bones %p, posed from the frame %p and the table %p; %u places the copies read from (%u name this body)", (void*)S, (void*)arr, (void*)g_traceFrame.load(), (void*)g_traceRec.load(), distinct, said);
+    }
+    logf("trace: copies of bones: the copy job %u (from a held body's bones %u, into them %u), the expressions job %u (%u, %u), 90720 %u (%u, %u), other %u (%u, %u)",
+         g_copy[0][0].load(), g_copy[0][1].load(), g_copy[0][2].load(), g_copy[1][0].load(), g_copy[1][1].load(), g_copy[1][2].load(), g_copy[2][0].load(), g_copy[2][1].load(), g_copy[2][2].load(),
+         g_copy[3][0].load(), g_copy[3][1].load(), g_copy[3][2].load());
+}
+// The engine's second evaluation of a pose (game+0x48AB040): a job that reads the same animation frame, skeleton and channel
+// table as the pose routine, in the same places of its job (+0x28, +0x30, +0x38), without going through that routine. It reads
+// the frame as the animation left it unless the recording is written there first: that is done here as it is in the routine.
+// (The copies that draw a body's hair and cloth from were seen to be made from what it leaves: "another body", 2026-12-23.)
+using JobFn = uintptr_t (*)(uintptr_t);
+static bool siteOk2() {
+    static int ready = -1;
+    if (ready < 0) ready = game::siteOk(S_POSE_JOB2);
+    return ready != 0;
+}
+static JobFn g_origJob2;
+static std::atomic<uint32_t> job2ed{0};
+static uintptr_t hkPoseJob2(uintptr_t job) {
+    if (g_top.load(std::memory_order_relaxed)) {
+        __try {
+            uintptr_t st = *(uintptr_t*)(job + 0x30), frame = *(uintptr_t*)(job + 0x28);
+            const uint16_t* rec = (const uint16_t*)*(uintptr_t*)(job + 0x38);
+            if (st && frame && rec) {
+                Slot* s = find(st);
+                bool kindred = false;
+                if (!s && g_cfg.poseCopies) { s = findKindred(st, frame); kindred = true; }
+                if (s && (!kindred || s->replay.load(std::memory_order_acquire))) {
+                    handleGuarded(s, st, (uint8_t*)frame, rec, kindred, poseRest.load(std::memory_order_relaxed) ? 1 : 0, false);
+                    if (kindred) {  // how much of the bodies goes through the second evaluation: said every ten seconds
+                        if (job2ed.fetch_add(1, std::memory_order_relaxed) == 0) logf("the second evaluation of a pose takes the recording's pose too");
+                        static std::atomic<double> at{0};
+                        double a = at.load(std::memory_order_relaxed), now = nowSec();
+                        if (now - a > 10 && at.compare_exchange_strong(a, now)) logf("the second evaluation of a pose: %u evaluations of bodies held took the recording's pose in %.0f s", job2ed.exchange(0, std::memory_order_relaxed), now - a);
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    return g_origJob2(job);
 }
 static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
     calls.fetch_add(1, std::memory_order_relaxed);
-    if (g_top.load(std::memory_order_relaxed))
-        if (Slot* s = find(st))
-            if (!handleGuarded(s, st, frame, rec)) {
+    if (g_top.load(std::memory_order_relaxed)) {
+        Slot* s = find(st);
+        bool kindred = false;
+        if (!s && g_cfg.poseCopies) { s = findKindred(st, (uintptr_t)frame); kindred = s != nullptr; }
+        if (g_traceOn.load(std::memory_order_relaxed)) {
+            double until = g_traceUntil.load(std::memory_order_relaxed);
+            if (nowSec() > until) { if (g_traceOn.exchange(false)) traceDone(); }
+            else {
+                g_eval[siteOf((uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base), kPoseSites, 4)][s ? (kindred ? 2 : 1) : 0].fetch_add(1, std::memory_order_relaxed);
+                if (s && !kindred && (uintptr_t)st == g_traceBody.load(std::memory_order_relaxed)) { g_traceFrame = (uintptr_t)frame; g_traceRec = (uintptr_t)rec; }
+            }
+        }
+        if (kindred && g_cfg.diagnostics) {  // how much of the body is posed in copies: said every ten seconds
+            static std::atomic<uint32_t> n{0};
+            static std::atomic<double> at{0};
+            if (n.fetch_add(1, std::memory_order_relaxed) == 0) at.store(nowSec(), std::memory_order_relaxed);
+            double a = at.load(std::memory_order_relaxed), now = nowSec();
+            if (now - a > 10 && at.compare_exchange_strong(a, now)) { logf("the recording's pose went into other evaluations of the bodies' bones: %u in %.0f s", n.exchange(0, std::memory_order_relaxed), now - a); }
+        }
+        if (s && (!kindred || s->replay.load(std::memory_order_acquire)))
+            if (!handleGuarded(s, st, frame, rec, kindred, poseRest.load(std::memory_order_relaxed) ? 1 : 0, false)) {
                 s->state = 0;  // the lock may be left held: this slot is retired
                 static std::atomic<int> said{0};
                 if (said++ < 5) logf("the pose of a skeleton faulted: left to the game");
             }
+    }
     g_orig(st, frame, rec);
 }
 
@@ -156,8 +864,28 @@ bool install() {
     void* t = game::base + S_EVAL_POSE.rva;
     MH_STATUS a = MH_CreateHook(t, (void*)&hkEvalPose, (void**)&g_orig), b = a == MH_OK ? MH_EnableHook(t) : a;
     logf("pose hook: %s", MH_StatusToString(b));
+    {  // the jobs with it: the look at what copies a body's frames (jtrace), and the test earlyc
+        static int ready = -1;
+        if (ready < 0) ready = game::siteOk(S_COPY_JOB) && game::siteOk(S_POSE_JOB);
+        MH_STATUS c = MH_ERROR_NOT_CREATED, d = MH_ERROR_NOT_CREATED;
+        if (ready) {
+            c = MH_CreateHook(game::base + S_COPY_JOB.rva, (void*)&hkCopyJob, (void**)&g_origCopyJob);
+            if (c == MH_OK) c = MH_EnableHook(game::base + S_COPY_JOB.rva);
+            d = MH_CreateHook(game::base + S_POSE_JOB.rva, (void*)&hkPoseJob, (void**)&g_origPoseJob);
+            if (d == MH_OK) d = MH_EnableHook(game::base + S_POSE_JOB.rva);
+        }
+        logf("the copy job of a skeleton, hooked: %s; the pose job: %s", MH_StatusToString(c), MH_StatusToString(d));
+        logf("the recording goes into the pose frame of a body held before the copies are made out of it (earlyc 0 turns it off)");
+    }
+    {  // the second evaluation with it
+        MH_STATUS c = siteOk2() ? MH_CreateHook(game::base + S_POSE_JOB2.rva, (void*)&hkPoseJob2, (void**)&g_origJob2) : MH_ERROR_NOT_CREATED;
+        if (c == MH_OK) c = MH_EnableHook(game::base + S_POSE_JOB2.rva);
+        logf("the second evaluation of a pose, hooked: %s", MH_StatusToString(c));
+    }
     return b == MH_OK;
 }
+
+uintptr_t bodyOf(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].owner.load(std::memory_order_relaxed) : 0; }
 
 int acquire() {
     for (int i = 0; i < kSlots; i++)
@@ -165,7 +893,14 @@ int acquire() {
             Slot& s = g_slots[i];
             s.used = true;
             s.state = 0;
+            s.dressed = false;
             s.want = s.done = s.replay = false;
+            s.groups = 0;
+            s.owner = s.jobFrame = s.jobRec = s.jobSt = 0;  // a slot takes no job's knowledge of the body that was in it
+            s.fromBuffer = s.passFill = 0;
+            s.ringN = 0;
+            s.jobBytes = 0;
+            s.told = {};
             if (i >= g_top) g_top = i + 1;
             return i;
         }
@@ -175,9 +910,13 @@ void release(int i) {
     if (i < 0) return;
     g_slots[i].replay = g_slots[i].want = false;
     g_slots[i].state = 0;
+    g_slots[i].owner = 0;
+    g_slots[i].fromBuffer = g_slots[i].passFill = 0;
+    g_slots[i].ringN = 0;
     g_slots[i].used = false;
 }
 void setSkeleton(int i, uintptr_t st) { if (i >= 0 && g_slots[i].state != st) g_slots[i].state = st; }
+void setDressed(int i, bool on) { if (i >= 0) { g_slots[i].dressed = on; if (on) g_slots[i].told = {}; } }  // told of the map again once dressed
 void requestCapture(int i) { if (i >= 0) { g_slots[i].done = false; g_slots[i].want.store(true, std::memory_order_release); } }
 bool takeCapture(int i, Frame& out) {
     if (i < 0 || !g_slots[i].done) return false;
@@ -197,10 +936,50 @@ void setReplay(int i, const Layout& l, std::vector<Bone>& bones) {
     }
     if (!(s.frame.layout == l)) s.frame.layout = l;
     s.frame.bones.swap(bones);
+    bool mapped = mapSkeleton(s, l);  // this skeleton's groups against the layout
     s.replay.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&s.lock);
+    if (mapped && s.dressed && !s.dressTold && s.groups > 1) {  // once dressed: which garment of the recording each of its garments takes
+        s.dressTold = true;
+        std::string m;
+        for (uint32_t g = 1; g < s.groups; g++) m += (g > 1 ? " " : "") + (s.to[g] >= 0 ? std::to_string(l.groups[s.to[g]]) + "@" + std::to_string(s.to[g]) : "-");
+        logf("pose slot %d dressed: its garments [%s] take the recording's [%s]", i, groupList(s.pg, s.groups).c_str(), m.c_str());
+    }
+    if (g_cfg.diagnostics && mapped && !(s.told == l)) {  // said once per slot and layout, when some of it has no counterpart
+        s.told = l;
+        int missing = 0;
+        for (uint32_t g = 1; g < s.groups; g++) missing += s.to[g] < 0;
+        bool body = l.groups.empty() || l.groups[0] != s.pg[0];
+        if (missing || body)
+            logf("pose slot %d: the recording's layout has %u groups [%s], this skeleton %u [%s]: %d of its garments have no counterpart%s", i, (unsigned)l.groups.size(),
+                 groupList(l.groups.data(), (unsigned)l.groups.size()).c_str(), s.groups, groupList(s.pg, s.groups).c_str(), missing, body ? "; the body differs in size and goes by index" : "");
+    }
 }
 void clearReplay(int i) { if (i >= 0) g_slots[i].replay = false; }
+void trace(float seconds) {
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        MH_STATUS a = game::siteOk(S_POSE_COPY) ? MH_CreateHook(game::base + S_POSE_COPY.rva, (void*)&hkCopy, (void**)&g_origCopy) : MH_ERROR_NOT_CREATED;
+        if (a == MH_OK) a = MH_EnableHook(game::base + S_POSE_COPY.rva);
+        logf("copy hook: %s", MH_StatusToString(a));
+        if (a != MH_OK) return;
+    }
+    for (auto& row : g_eval)
+        for (auto& c : row) c = 0;
+    for (auto& row : g_copy)
+        for (auto& c : row) c = 0;
+    for (auto& t : g_sources) { t.at = 0; t.n = 0; }
+    g_traceBody = g_traceArr = g_traceFrame = g_traceRec = 0;
+    for (int i = 0; i < g_top.load(std::memory_order_relaxed); i++) {  // the first body held whose bones are known
+        Slot& s = g_slots[i];
+        if (s.replay.load(std::memory_order_relaxed) && s.groups && s.arr.load(std::memory_order_relaxed)) { g_traceBody = s.state.load(std::memory_order_relaxed); g_traceArr = s.arr.load(std::memory_order_relaxed); break; }
+    }
+    g_cfg.traceSeconds = seconds;
+    g_traceUntil = nowSec() + seconds;
+    g_traceOn = true;
+    logf("the trace of what evaluates and copies the bones of the bodies held: %.0f s", seconds);
+}
 
 // ---- pose track: quantised, only what differs from the reference pose -------------------------------------
 static void packQuat(Quat q, uint8_t* o) {  // smallest three, 15 bits each
@@ -233,11 +1012,19 @@ static Quat unpackQuat(const uint8_t* p) {
 }
 
 void Track::add(float t, const Frame& f) {
-    if (ref.empty()) { layout = f.layout; ref = f.bones; }
-    if (!(f.layout == layout)) return;  // the ped changed clothes: keep what we have
+    size_t s = 0;
+    while (s < layouts.size() && !(layouts[s] == f.layout)) s++;
+    if (s == layouts.size()) {  // a layout not met before: its first frame is the reference pose
+        if (layouts.size() >= kMostLayouts) { misses++; return; }
+        layouts.push_back(f.layout);
+        refs.push_back(f.bones);
+    }
+    const Layout& layout = layouts[s];
+    const std::vector<Bone>& ref = refs[s];
     uint32_t n = layout.bones, mb = (n + 7) / 8;
     offsets.push_back(data.size());
     times.push_back(t);
+    seg.push_back((uint8_t)s);
     size_t at = data.size();
     data.resize(at + 2 * mb + n * 18);
     uint8_t *qm = &data[at], *pm = qm + mb, *o = pm + mb;
@@ -268,9 +1055,16 @@ void Track::add(float t, const Frame& f) {
     data.resize(o - data.data());
 }
 
+size_t Track::bytes() const {
+    size_t n = data.size() + times.size() * 12;
+    for (auto& r : refs) n += r.size() * sizeof(Bone);
+    return n;
+}
+
 void Track::decode(size_t k, std::vector<Bone>& out) const {
-    out = ref;
-    uint32_t n = layout.bones, mb = (n + 7) / 8;
+    uint8_t s = seg[k];
+    out = refs[s];
+    uint32_t n = layouts[s].bones, mb = (n + 7) / 8;
     const uint8_t *qm = &data[offsets[k]], *pm = qm + mb, *o = pm + mb;
     static const uint8_t ff[12] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
     for (uint32_t i = 0; i < n; i++)
@@ -287,14 +1081,15 @@ void Track::decode(size_t k, std::vector<Bone>& out) const {
         }
 }
 
-bool Track::sample(float t, std::vector<Bone>& out) const {
+bool Track::sample(float t, std::vector<Bone>& out, Layout* layout) const {
     if (times.empty()) return false;
     size_t b = std::upper_bound(times.begin(), times.end(), t) - times.begin();
-    if (b == 0) { decode(0, out); return true; }
-    if (b == times.size()) { decode(b - 1, out); return true; }
+    if (b == 0) { decode(0, out); if (layout) *layout = layouts[seg[0]]; return true; }
+    if (b == times.size()) { decode(b - 1, out); if (layout) *layout = layouts[seg[b - 1]]; return true; }
     decode(b - 1, out);
+    if (layout) *layout = layouts[seg[b - 1]];
     float gap = times[b] - times[b - 1], f = gap > 1e-5f ? (t - times[b - 1]) / gap : 0;
-    if (f <= 0.001f || gap > 1.0f) return true;
+    if (f <= 0.001f || gap > 1.0f || seg[b] != seg[b - 1]) return true;  // another layout at the next key: this one holds until then
     static thread_local std::vector<Bone> next;
     decode(b, next);
     for (size_t i = 0; i < out.size(); i++) {

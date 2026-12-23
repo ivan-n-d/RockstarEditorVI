@@ -1,6 +1,7 @@
 // Playing a clip back in the world: the recorded peds and vehicles (the same ones while they are still there, new ones
 // of the same model otherwise) are put where they were each frame, in the pose they had, and everything else is hidden.
 #include "studio.h"
+#include "lod.h"
 #include "sites.h"
 #include "MinHook.h"
 #include <fstream>
@@ -9,6 +10,7 @@
 namespace scene {
 using namespace game;
 std::atomic<bool> hideHud{false};
+constexpr uint32_t kUnarmed = 0x5595784F;  // what GET_CURRENT_PED_WEAPON says of an empty hand (ViceHook)
 
 struct Actor {
     int track = -1;
@@ -26,6 +28,7 @@ struct Actor {
     V3 p0;  // where an adopted one was
     Quat q0;
     V3 last;
+    double lastAt = 0;                  // when it was placed at last
     bool here = false;                  // in the picture
     bool dressed = false;               // has its look
     int dressing = 0, checked = 0, settled = 0;
@@ -33,6 +36,28 @@ struct Actor {
     bool inView = false;
     double missing = 0;                 // since when the export waits for it
     bool given = false;                 // and no longer does
+    float doorCmd[8] = {};              // what was last asked of each of its doors
+    bool doorSet[8] = {};
+    uint32_t handBase = 0, handNow = 0;  // what the person held when the clip began, and what its stand-in holds now
+    int giveId = 0;                      // an item on its way into the stand-in
+    uint32_t giveKey = 0, got[4] = {};  // and the ones it was given
+    int gotN = 0;
+    uint32_t refused[4] = {};           // the ones the game would not give: not asked for again
+    int refusedN = 0;
+    uint32_t collectionOf = 0;          // the weapon the synchronous give was tried for
+    int rearmed = 0;                    // how often the game had put its weapon away and it was put back
+    look::Dress dress;                  // being dressed as the recording saw it
+    lod::View lod;                      // the engine's detail of it, held at the best while it is on stage
+    bool dressWanted = false, dressSaid = false;
+    bool wrecked = false;               // made a wreck, as the recording has it from some moment on
+    bool seated = false;                // put into a seat of the clip's vehicle, where the game animates it
+    float seatKey = -1;                 // the doing it was seated for
+    int seatTries = 0;
+    int seatDrift = 0;                  // how often it was found away from where the recording has it, and told of
+    double seatAt = 0;
+    double carrying = -100;             // vehicles: when somebody was last seated in it by the game
+    int carried = 0;                    // and how often it was placed by the game's own command for that
+    int brainSaid = 0;                  // how often the log told of its stopped brain
 };
 static bool g_open;
 static std::shared_ptr<Clip> g_clip;
@@ -46,6 +71,7 @@ static float g_at;  // where in the clip we are
 // The game holds some 200 of a script's peds and vehicles, and a drive passes more: only those around this moment exist.
 constexpr float kAhead = 5, kBehind = 2;
 constexpr int kMost = 170;
+constexpr int kMostOf[3] = {118, 96, 150};  // people, vehicles, loose things: the game stops a script's spawns at 120 and 98 of the first two (ViceHook's findings on this build), of the third none seen under 200
 static float away(const Track& t) { return std::max({0.f, t.begin() - g_at, g_at - t.end()}); }  // 0: it is there now
 static bool wanted(const Track& t) { return !t.x.empty() && g_at > t.begin() - kAhead && g_at < t.end() + kBehind; }
 static bool faraway(const Track& t) { return t.x.empty() || g_at < t.begin() - kAhead * 2 || g_at > t.end() + kBehind * 2; }
@@ -62,6 +88,8 @@ static Ent g_landing;
 static std::vector<pose::Bone> g_bones;
 static Mine g_mine;
 static std::atomic<bool> g_restage{false};
+static std::vector<uint32_t> g_fxAsked;   // the assets of the clip's particle effects, asked for when it comes on stage (fxCome)
+static void fxCome(const Clip& c);
 const Mine& myCar() { return g_mine; }
 void restage() { g_restage = true; }
 
@@ -107,81 +135,349 @@ static void setWeather(uint32_t w1, uint32_t w2, float pct, bool freeze) { if (w
 
 static bool alive(const Actor& a) { uint32_t s; return a.ptr && slotOf(a.pool, a.ptr, &s) && s == a.slot; }
 
+// How an actor is held while the clip is on stage. Frozen and without collision, as it always was: placed every frame by the recording,
+// nothing of the world pushes it. Off (actor_freeze 0, actor_collision 1) the game's physics goes with it, as Redemption Editor keeps
+// its puppets active: an experiment for what the game simulates on a body, hair and cloth, which breaks on a held one.
+static void held(Ent h) {
+    call(N::FREEZE_ENTITY, h, g_cfg.actorFreeze);  // said both ways: "not frozen" once only left out the freezing, and what was frozen stayed so (the dev command afreeze 0 did nothing: 2026-12-22)
+    call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+}
+void rehold() {
+    int n = 0;
+    for (auto& a : g_actors)
+        if (alive(a)) { held(handleOf(a.ptr)); n++; }
+    logf("the actors are held now by: frozen %d, collision %d, each frame a warp %d, ragdoll allowed %d, tasks their own %d, invincible %d (%d actors told)", (int)g_cfg.actorFreeze, (int)g_cfg.actorCollision, (int)g_cfg.actorWarp,
+         (int)g_cfg.actorRagdoll, (int)g_cfg.actorTasks, (int)g_cfg.actorInvincible, n);
+}
+void relod() {  // the dev command "lod": how far the actors are drawn in full detail, told to those on stage now
+    int n = 0;
+    if (g_cfg.actorLod > 0)
+        for (auto& a : g_actors)
+            if (alive(a)) { call(N::SET_ENTITY_LOD_DIST, handleOf(a.ptr), g_cfg.actorLod); n++; }
+    logf("the actors' distance of full detail: %d (%d actors told)", g_cfg.actorLod, n);
+}
+void relodVehicles() {  // the dev command "vlod": the clip's vehicles' detail multiplier, told to those on stage now
+    int n = 0;
+    for (auto& a : g_actors)
+        if (a.pool == Pool::Vehicle && alive(a)) { call(N::VEHICLE_LOD, handleOf(a.ptr), g_cfg.vehicleLod); n++; }
+    logf("the clip's vehicles' detail multiplier %.2f (%d vehicles told)", g_cfg.vehicleLod, n);
+}
+// The engine's detail of a person on stage, held at the best (lod.cpp). Said when the engine puts its own back after a tick:
+// then what asks the LOD through the getter still sees the engine's, and lod_hook 1 is the other half of it.
+static void holdLod(Actor& a) {
+    static double saidAt = 0;
+    static int again = 0;
+    if (g_cfg.keepVisible) lod::seen(a.ptr);
+    if (a.pose >= 0) lod::animLodHold(pose::bodyOf(a.pose));
+    if (!g_cfg.actorLodHold || !lod::hold(a.ptr, a.lod) || ++again < 3 || nowSec() - saidAt < 2) return;
+    saidAt = nowSec();
+    again = 0;
+    if (g_cfg.diagnostics) logf("the engine puts its own LOD back on person %d after a tick (lodhook 1 makes all that asks the LOD see 0)", a.track);
+}
+// The brain of a person on stage stopped: as Redemption Editor's puppets have none. A sixth of the people are looked at a
+// tick: one that began to walk, run, shoot or fight has its tasks cleared at once.
+static int g_brainsStopped = 0;
+static void inert(Actor& a) {
+    Ent h = handleOf(a.ptr);
+    const char* what = call<bool>(N::IS_PED_SHOOTING, h) ? "shooting" : call<bool>(N::IS_PED_RUNNING_MELEE_TASK, h) ? "in a fight" : call<bool>(N::IS_PED_IN_COMBAT, h, Ent{}) ? "in combat"
+                   : call<bool>(N::IS_PED_RUNNING, h) ? "running" : call<bool>(N::IS_PED_WALKING, h) ? "walking" : call<bool>(N::IS_PED_IN_WRITHE, h) ? "in writhe" : nullptr;
+    if (!what) return;
+    call(N::CLEAR_TASKS_NOW, h, false, false);
+    call(N::BLOCK_EVENTS, h, true);
+    g_brainsStopped++;
+    if (a.brainSaid < 2) { a.brainSaid++; logf("person %d: its own brain was %s in the editor: stopped", a.track, what); }
+}
+int brainsStopped() { return g_brainsStopped; }
+// The dev commands arag, atask, ainv: what hold() does with a person's ragdoll, tasks and events, and life, told to the people on stage now
+void holdOption(int what, int on) {
+    if (what == 0) g_cfg.actorRagdoll = on != 0;
+    else if (what == 1) g_cfg.actorTasks = on != 0;
+    else g_cfg.actorInvincible = on != 0;
+    int n = 0;
+    for (auto& a : g_actors) {
+        if (!a.ptr || !alive(a)) continue;
+        Ent h = handleOf(a.ptr);
+        if (what == 0 && a.pool == Pool::Ped) { call(N::CAN_RAGDOLL, h, on != 0); n++; }
+        else if (what == 1 && a.pool == Pool::Ped) { call(N::BLOCK_EVENTS, h, !(on != 0)); n++; }
+        else if (what == 2) { call(N::SET_ENTITY_INVINCIBLE, h, on != 0); n++; }
+    }
+    logf("the people on stage: %s %s (%d told)", what == 0 ? "ragdoll allowed" : what == 1 ? "tasks and events their own" : "invincible", on ? "on" : "off", n);
+}
+// No animation of a person's own: the idle of a stand-in went on under the recorded pose, and the cloth and the hair
+// followed the idle ("a friend who is a suit", the user, 2026-12-23). Told again twice a second while it stands on stage.
+static void noIdleOf(Ent h) {
+    call(N::CAN_PLAY_AMBIENT_ANIMS, h, false);
+    call(N::CAN_PLAY_AMBIENT_BASE_ANIMS, h, false);
+}
 static void hold(Actor& a) {  // the game's own hands off
     Ent h = handleOf(a.ptr);
     own([h] { call(N::AS_MISSION_ENTITY, h, true, true); });
     if (a.pool == Pool::Ped) {
-        if (call<bool>(N::IS_IN_VEHICLE, h, false, false, false)) call(N::CLEAR_TASKS_NOW, h, false, false);
-        call(N::BLOCK_EVENTS, h, true);
-        call(N::CAN_RAGDOLL, h, false);
+        if (!g_cfg.actorTasks) {
+            call(N::CLEAR_TASKS_NOW, h, false, false);  // whatever its brain was at (a fight with the player went on in the editor: 2026-12-23)
+            call(N::BLOCK_EVENTS, h, true);
+        }
+        call(N::CAN_RAGDOLL, h, g_cfg.actorRagdoll);
+        if (g_cfg.actorNoIdle) noIdleOf(h);  // no animation of its own: a puppet of Redemption Editor has none
     }
-    call(N::SET_ENTITY_INVINCIBLE, h, true);
-    call(N::FREEZE_ENTITY, h, true);
-    call(N::SET_ENTITY_COLLISION, h, false, false, false);
+    call(N::SET_ENTITY_INVINCIBLE, h, g_cfg.actorInvincible);
+    held(h);  // frozen and without collision, as it always was, unless the experiments of actor_freeze and actor_collision say else
     call(N::SET_ENTITY_VISIBLE, h, true);
+    if (g_cfg.vehicleLod > 0 && a.pool == Pool::Vehicle) call(N::VEHICLE_LOD, h, g_cfg.vehicleLod);  // an experiment: the vehicle in full detail from farther
+    if (g_cfg.actorLod > 0) call(N::SET_ENTITY_LOD_DIST, h, g_cfg.actorLod);  // an experiment: drawn in full detail from farther (faces, weapons in hands), as Redemption Editor keeps its puppets at theirs
     if (a.spawned) call(N::SET_ENTITY_ALPHA, h, 255, false);
     a.visible = true;
     a.pose = pose::acquire();
 }
 static void loose(Ent h, bool ped) {
-    call(N::SET_ENTITY_COLLISION, h, true, true, false);
+    // Unfrozen, then collision on with both flags off, then unfrozen once more: in this order and with these it freed the player in
+    // game (2026-12-22, the third step of the landing), while collision on with the second flag and then one "unfrozen" left him frozen.
+    call(N::FREEZE_ENTITY, h, false);
+    call(N::SET_ENTITY_COLLISION, h, true, false, false);
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_INVINCIBLE, h, false);
     if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); }
 }
 static void let(Actor& a) {
+    bool open = false;  // a door the replay left open: shut again before the vehicle is given back
+    for (int i = 0; i < 8; i++) open |= a.doorSet[i] && a.doorCmd[i] >= 0.02f;
+    for (bool& d : a.doorSet) d = false;
+    if (a.handNow && !a.spawned && alive(a)) { Ent h = handleOf(a.ptr); if (h) call(N::SET_CURRENT_PED_WEAPON, h, kUnarmed, true, 0, 0, 0, 0); }  // what it was given in hand: away again
+    a.handNow = 0;
     pose::release(a.pose);
     a.pose = -1;
+    if (alive(a)) lod::release(a.ptr, a.lod); else a.lod = {};  // the engine's own detail goes back on it
+    if (a.seated && alive(a)) call(N::WARP_PED_OUT_OF_VEHICLE, handleOf(a.ptr));  // out of a seat before its vehicle goes
+    a.seated = false;
     releaseModel(a.req);
     a.req = 0;
     if (a.birth) dropSpawn(a.birth);
     a.birth = 0;
+    if (a.giveId) dropSpawn(a.giveId);
+    a.giveId = 0;
+    a.gotN = 0;
+    a.dress = {};
     if (!alive(a)) { a.ptr = 0; return; }
     if (a.spawned) { deleteEntity(a.ptr, a.pool); a.ptr = 0; return; }
     Ent h = handleOf(a.ptr);
-    if (a.pool == Pool::Vehicle) { if (!g_clip->tracks[a.track].lights.empty()) car::freeLights(a.ptr); }
+    if (a.pool == Pool::Vehicle) {
+        if (!g_clip->tracks[a.track].lights.empty()) car::freeLights(a.ptr);
+        if (open) call(N::VEHICLE_DOORS_SHUT, h, false);
+    }
     call(N::SET_ENTITY_VISIBLE, h, true);
     if (a.ptr != g_me) {  // the player is put back in leave()
         setTransform(a.ptr, a.p0, a.q0, true);
         loose(h, a.pool == Pool::Ped);
         own([h] { alignas(16) Ent ref = h; call(N::NO_LONGER_NEEDED, (void*)&ref); });
+    } else if (g_cfg.actorFreeze) {
+        call(N::FREEZE_ENTITY, h, false);  // what hold() put on him goes now, that the next staging's does not come on top of it: the freeze counts, and with three stagings the landing's let-gos left one (the player stood fast after the editor, 2026-12-23)
     }
     a.ptr = 0;
 }
+
+// Whether a person's stand-in, where one has to be made, gets what the one recorded wore: the game kept it (in this run
+// of the game). The one recorded itself plays, as long as it is alive and as it was: it wears that already.
+// The world's own life around the clip, let go: the ambient vehicles of the sphere are asked away by CLEAR_AREA (its flag 8: the
+// player's, missions' and the mod's are kept, the executable game+0x1D17C90), and the ambient people are deleted one by one, as the
+// mod deletes its own stand-ins (those that are somebody's mission entity, the actors among them, are left). The road population
+// the editor had let go already on opening (NO_ROAD_POPULATION). A second after the clip is on stage, that the actors taken from the
+// world are the mod's by then.
+static double g_clearAt;
+// The player's state, for the log: he was not drawn for a whole clip on 2026-12-23, and the log had nothing to tell of him.
+static void sayPlayer(const char* when) {
+    uintptr_t me = localPed();
+    Ent h = me ? handleIfAny(me) : Ent{};
+    if (!h || !call<bool>(N::ENTITY_EXISTS, h)) { logf("the player %s: no handle", when); return; }
+    V3 p;
+    Quat q;
+    transformOf(me, p, q);
+    logf("the player %s: visible %d, in a vehicle %d, frozen %d, dead %d, at %.1f %.1f %.1f", when, (int)call<bool>(N::IS_ENTITY_VISIBLE, h), (int)call<bool>(N::IS_IN_VEHICLE, h, false, false, false),
+         (int)call<bool>(N::IS_FROZEN, h), (int)call<bool>(N::IS_ENTITY_DEAD, h), p.x, p.y, p.z);
+}
+static double g_sweepAt = 0;  // while a clip is on stage the street's own life is swept away twice a second: the world's time goes on (live_time)
+static void clearWorld(bool again = false) {
+    if (!g_clip || g_clip->cam.empty()) return;
+    V3 center = g_clip->cam.front().p;
+    float radius = std::max(g_cfg.radius + 20.f, 450.f);  // far enough for what the camera of the clip can still show: the street's own cars drove through the picture in low detail at 140 m (the user, 2026-12-23)
+    int gone = 0, kept = 0;
+    uintptr_t me = localPed();
+    Ent mine = me ? handleIfAny(me) : Ent{};
+    bool seated = mine && call<bool>(N::IS_IN_VEHICLE, mine, false, false, false);
+    // Not while the player sits in a vehicle: to the game a vehicle is the player's by his being in it, and the mod has had him
+    // elsewhere ever since the clip came on stage (2026-12-23, the one open question of that clip). The hidden ones stand still anyway.
+    if (!seated && !g_cfg.sweepAll && nativeHandler(N::CLEAR_AREA)) call(N::CLEAR_AREA, center, radius, (uint64_t)1 << 8);
+    for (uintptr_t e : live(Pool::Ped)) {
+        bool actor = e == me;
+        for (const auto& a : g_actors) actor |= a.ptr == e;
+        if (actor) continue;
+        V3 p;
+        Quat q;
+        transformOf(e, p, q);
+        if (length(p - center) > radius) continue;
+        Ent h = handleIfAny(e);
+        if (mine && h == mine) continue;  // whatever the game answers of this one: never the player's
+        // What it is to the population tells the street's own people from a scene's cast: 1 to 5 are the random kinds, 7 a
+        // mission's. IS_ENTITY_A_MISSION_ENTITY is true of ordinary traffic here (Kerosene's research, 2026-12-06; and the clip
+        // of 2026-12-23 "kept" four of them that way), so it is not asked any more.
+        int kind = h ? call<int>(N::ENTITY_POPULATION_TYPE, h) : 0;
+        if (!g_cfg.sweepAll && (kind < 1 || kind > 5)) { kept++; continue; }  // a mission's, or a kind not known: left (with sweep_all 0)
+        deleteEntity(e, Pool::Ped);
+        gone++;
+    }
+    int cars = 0;
+    for (uintptr_t v : live(Pool::Vehicle)) {  // and the street's own vehicles of the sphere, the actors' and what the player sits in kept
+        bool actor = false;
+        for (const auto& a : g_actors) actor |= a.ptr == v;
+        if (actor) continue;
+        V3 p;
+        Quat q;
+        transformOf(v, p, q);
+        if (length(p - center) > radius || length(p - g_mePos) < 12.f) continue;
+        Ent h = handleIfAny(v);
+        int kind = h ? call<int>(N::ENTITY_POPULATION_TYPE, h) : 0;
+        if (!g_cfg.sweepAll && (kind < 1 || kind > 5)) continue;  // with sweep_all 1 the street's cars go whatever kind they name: those that drove through the picture named another than 1 to 5
+        deleteEntity(v, Pool::Vehicle);
+        cars++;
+    }
+    if (!again || gone || cars) logf("the world around the clip let go: %d of the street's own people deleted, %d others left (missions', or of a kind not known), %d of its vehicles deleted, the ambient vehicles of %.0f m %s", gone, kept, cars, radius, seated ? "left (the player sits in one)" : "asked away");
+    if (!again) {
+        sayPlayer("a second after");
+        g_sweepAt = nowSec() + 0.5;
+    }
+}
+
+// A person the recording has in a vehicle goes into that seat of the clip's vehicle, and the game animates it there: seated as
+// the game seats, with what it simulates on the body going with it. The seat natives: SET_PED_INTO_VEHICLE(ped, vehicle, seat) with
+// -1 the driver's seat, 0.. a passenger's and -2 the first free one, nothing done when the seat is taken; IS_PED_IN_VEHICLE to
+// see whether it took; _WARP_PED_OUT_OF_VEHICLE when the recording has it out again (research\replay-natives.md).
+static bool seat(Actor& a, const Track& tr, float t) {
+    if (tr.type != 0 || !g_cfg.nativeSeat || tr.player || !a.ptr) return false;
+    const StateKey* k = tr.stateAt(t);
+    bool want = false;
+    if (k && k->state == kInVehicle && k->vehicle >= 0 && k->vehicle < (int)g_clip->tracks.size() && g_clip->tracks[k->vehicle].type == 1) want = true;
+    Ent h = handleOf(a.ptr);
+    Actor* v = nullptr;
+    if (want)
+        for (auto& o : g_actors)
+            if (o.track == k->vehicle) { v = &o; break; }
+    Ent vh = v && v->ptr && v->dressed ? handleOf(v->ptr) : Ent{};
+    if (!want || !vh) {
+        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; }
+        return false;
+    }
+    if (a.seated) {
+        if (call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false)) { v->carrying = nowSec(); return true; }
+        a.seated = false;
+    }
+    if (a.seatKey != k->t) { a.seatKey = k->t; a.seatTries = 0; }  // another piece of the recording: the seat as recorded again
+    double now = nowSec();
+    if (now < a.seatAt) return false;
+    a.seatAt = now + 1.0;
+    int s = a.seatTries >= 2 ? -2 : k->seat;
+    a.seatTries++;
+    call(N::SET_PED_INTO_VEHICLE, h, vh, s);
+    a.seated = call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false);
+    if (a.seated) {
+        call(N::FREEZE_ENTITY, h, false);  // the seat holds it now
+        v->carrying = now;
+        if (g_cfg.diagnostics) logf("person %d: put into seat %d of vehicle %d at %.2f s", a.track, s, k->vehicle, t);
+    } else if (g_cfg.diagnostics && a.seatTries >= 3) logf("person %d: the game would not seat it in vehicle %d (seat %d)", a.track, k->vehicle, s);
+    return a.seated;
+}
+
+static bool dressable(const Track& t) { return !t.type && !t.player && t.outfit && g_cfg.outfits && look::ready() && g_clip->session == sessionId(); }
 
 static void adoptOrPrepare(Actor& a, const Track& t) {
     uint32_t s;
     uintptr_t me = localPed();
     if (t.player && me && modelOf(me) == t.model) { a.ptr = me; slotOf(Pool::Ped, me, &a.slot); }
-    else if (!t.player && g_clip->session == sessionId() && slotOf(a.pool, t.ptr, &s) && s == t.slot && modelOf(t.ptr) == t.model && t.ptr != me) {
+    else if (t.type == 2 && g_cfg.adoptObjects && g_clip->session == sessionId() && slotOf(Pool::Object, t.ptr, &s) && s == t.slot) {  // the thing itself, back where it was
+        a.ptr = t.ptr;
+        a.slot = s;
+        a.dressed = true;
+    }
+    else if (!t.player && t.type != 2 && (t.type ? g_cfg.adoptVehicles : g_cfg.adoptPeople) && g_clip->session == sessionId() && slotOf(a.pool, t.ptr, &s) && s == t.slot && modelOf(t.ptr) == t.model && t.ptr != me
+             && !(a.pool == Pool::Ped && call<bool>(N::IS_ENTITY_DEAD, handleOf(t.ptr)))) {
         car::Look now;  // one that was changed since stays as it is, and another plays the part
         if (t.look.parts.empty() || !car::read(t.ptr, now) || now == t.look) { a.ptr = t.ptr; a.slot = s; a.dressed = true; }
+        if (a.ptr && a.pool == Pool::Ped && g_cfg.clearBlood) {  // the blood it got since the recording (a clip says nothing of it). Not CLEAR_PED_ENV_DIRT: its core
+            Ent h = handleOf(a.ptr);                             // goes on with a component it never looks for (game+0x583C730), as the one that hung the game did
+            call(N::CLEAR_PED_BLOOD, h);
+        }
     }
-    if (a.ptr) { transformOf(a.ptr, a.p0, a.q0); hold(a); return; }
+    if (a.ptr) {  // one that was recorded plays itself: it wears what it wore then, as a rule
+        transformOf(a.ptr, a.p0, a.q0);
+        hold(a);
+        pose::setDressed(a.pose, a.pool == Pool::Ped);
+        return;
+    }
+    if (!t.player && t.type == 0 && t.pose.times.empty()) {  // a body of which nothing was ever asked that could pose it: an animal (squirrels, a turtle, a snake in a clip of 2026-12-23, nine of them among the 24 people). A stand-in would be a statue
+        a.failed = true;
+        return;
+    }
+    a.dressWanted = dressable(t);
     a.model = findModel(t.model);
     if (!a.model.ok) { a.failed = true; logf("model 0x%016llX is not in this game", t.model); return; }
     a.req = requestModel(a.model.id);
     a.asked = nowSec();
 }
 
+// A loose thing of a clip that is no thing of its own (clips of builds 13 to 16 took them): of a vehicle's model (its wheels and
+// doors, grey shells made again), or riding with the camera (within 8 m of the player all along, and that took the player's body
+// with it). Left out on the stage; recorder.cpp tells how they are told apart now.
+static bool looseThing(const Track& t, const std::vector<Track>& all, const Track* pl) {
+    if (t.x.empty()) return false;
+    for (const auto& o : all) if (o.type == 1 && o.model == t.model) return false;
+    for (uintptr_t v : live(Pool::Vehicle)) if (modelOf(v) == t.model) return false;
+    if (!pl || pl->x.empty()) return true;
+    size_t k = 0;
+    int near_ = 0;
+    for (const auto& key : t.x) {  // the player's place at that moment: both in the order of time
+        while (k + 1 < pl->x.size() && pl->x[k + 1].t <= key.t) k++;
+        near_ += length(pl->x[k].p - key.p) < 8.f;
+    }
+    return near_ * 2 < (int)t.x.size();
+}
+
 static void setClip(const std::shared_ptr<Clip>& c) {
+    fxStop();
+    g_fxAsked.clear();
     for (auto& a : g_actors) let(a);
     g_actors.clear();
     g_clip = c;
     g_clipAt = nowSec();
     if (!c) return;
+    fxCome(*c);
     call(N::SET_CLOCK_TIME, c->h, c->m, c->s, false);
     setWeather(c->w1, c->w2, c->wp, true);
+    const Track* pl = nullptr;
+    for (const auto& t : c->tracks) if (t.player) pl = &t;
+    int notThings = 0, noPose = 0;
     for (int i = 0; i < (int)c->tracks.size(); i++) {
         Actor a;
         a.track = i;
-        a.pool = c->tracks[i].type ? Pool::Vehicle : Pool::Ped;
+        a.pool = c->tracks[i].type == 1 ? Pool::Vehicle : c->tracks[i].type == 2 ? Pool::Object : Pool::Ped;
+        a.handBase = a.pool == Pool::Ped && !c->tracks[i].hand.empty() ? c->tracks[i].hand.front().key : 0;
+        if (c->tracks[i].type == 2 && !looseThing(c->tracks[i], c->tracks, pl)) { a.failed = true; notThings++; g_actors.push_back(a); continue; }
+        bool poseless = c->tracks[i].type == 0 && !c->tracks[i].player && c->tracks[i].pose.times.empty();
         adoptOrPrepare(a, c->tracks[i]);
+        noPose += poseless && !a.ptr;
         g_actors.push_back(a);
     }
-    int adopted = 0;
-    for (auto& a : g_actors) adopted += a.ptr != 0;
-    logf("clip \"%s\" on stage: %zu actors, %d of them still here", c->name.c_str(), g_actors.size(), adopted);
+    int adopted = 0, make[3] = {}, dress = 0;  // people, vehicles, loose things to make; dress: stand-ins to be made new and dressed as recorded
+    for (auto& a : g_actors) {
+        adopted += a.ptr != 0;
+        if (!a.ptr && !a.failed) make[(int)a.pool]++;
+        dress += a.dressWanted;
+    }
+    int plain = 0;  // people whose clothes the game kept nothing of: their stand-ins get no pose for their garments
+    for (auto& a : g_actors) plain += !a.ptr && a.pool == Pool::Ped && !a.dressWanted && !c->tracks[a.track].player && !a.failed;
+    g_clearAt = g_cfg.clearWorld && !c->cam.empty() ? nowSec() + 1.0 : 0;  // the world's own life of the area, once the actors are ours
+    logf("clip \"%s\" on stage: %zu actors, %d of them still here; to make: %d people, %d vehicles, %d loose things; %d to be dressed as recorded, %d without their clothes kept", c->name.c_str(), g_actors.size(),
+         adopted, make[0], make[1], make[2], dress, plain);
+    if (notThings) logf("%d of the clip's loose things left out: pieces of vehicles, or riding with the camera (a clip of an older build)", notThings);
+    if (noPose) logf("%d of the clip's bodies left out: nothing was ever asked of them that could pose them (animals, most likely)", noPose);
+    sayPlayer("as the clip comes on stage");
 }
 
 bool isOpen() { return g_open; }
@@ -214,12 +510,12 @@ void enter() {
         }
         if (car && car::read(car, g_mine.look)) g_mine.model = modelOf(car);
         call(N::SET_ENTITY_INVINCIBLE, h, true);
-        call(N::FREEZE_ENTITY, h, true);
+        held(h);
     }
     g_h = call<int>(N::CLOCK_H); g_m = call<int>(N::CLOCK_M); g_s = call<int>(N::CLOCK_S);
     readWeather(g_w1, g_w2, g_wp);
     call(N::PAUSE_CLOCK, true, false);
-    own([] { call(N::NO_ROAD_POPULATION, true, true); });
+    own([] { call(N::NO_ROAD_POPULATION, true, true); call(N::RANDOM_TRAINS, false); call(N::RANDOM_BOATS, false); });
     hideHud = true;
     logf("editor opened at %.1f %.1f %.1f", g_mePos.x, g_mePos.y, g_mePos.z);
 }
@@ -242,7 +538,7 @@ void leave() {
         });
         g_cam = 0;
     }
-    own([] { call(N::CLEAR_FOCUS); call(N::ROAD_POPULATION); });
+    own([] { call(N::CLEAR_FOCUS); call(N::ROAD_POPULATION); call(N::RANDOM_TRAINS, true); call(N::RANDOM_BOATS, true); });
     call(N::SET_TIME_SCALE, 1.f);
     call(N::SET_CLOCK_TIME, g_h, g_m, g_s, false);
     call(N::PAUSE_CLOCK, false, false);
@@ -259,13 +555,84 @@ void leave() {
     logf("editor closed");
 }
 
+// The player's landing after leave(): the game's own hands off it again, with a handle made now (one made when the
+// editor closed has not always answered since). It is done in steps, each a way of letting go, the next 1.2 s after
+// the one before (0.7 s), and each told in the log by whether the player moved since and what the game says of it: after
+// the editor the first three, by hand (the dev command "unstick") all four. Seen in game on 2026-12-22: once the player
+// was frozen still after the first step (frozen twice, let go once) and moved after the third; once unfrozen after
+// the first but moving only after the second (his tasks cleared).
+static struct { int next = -1, last = -1; double at = 0, done = 0; V3 was; } g_unstick;  // next: the step still to do; -1 none
+static void unstickStart(int last) {
+    if (g_unstick.next >= 0) { g_unstick.last = std::max(g_unstick.last, last); return; }  // going on already: the steps are added to it
+    g_unstick.next = 0;
+    g_unstick.last = last;
+    g_unstick.at = 0;
+}
+static void unfreezeAll(Ent h);
+static void unstickTick() {
+    if (g_unstick.next < 0 || g_open || nowSec() < g_unstick.at) return;
+    double now = nowSec();
+    uintptr_t me = localPed();
+    Ent h = me ? handleOf(me) : Ent{};
+    V3 p{};
+    Quat q;
+    if (me) transformOf(me, p, q);
+    bool ok = h && call<bool>(N::ENTITY_EXISTS, h);
+    if (g_unstick.next > 0)
+        logf("let go, %.1f s after step %d: the player %s (%.1f m); frozen %d, playing %d, dead %d, in a vehicle %d", now - g_unstick.done, g_unstick.next - 1,
+             length(p - g_unstick.was) > 0.05f ? "moved" : "did not move", length(p - g_unstick.was), ok ? (int)call<bool>(N::IS_FROZEN, h) : -1,
+             call<bool>(N::IS_PLAYER_PLAYING, call<int>(N::GET_PLAYER_INDEX)), ok ? (int)call<bool>(N::IS_ENTITY_DEAD, h) : -1, ok ? (int)call<bool>(N::IS_IN_VEHICLE, h, false, false, false) : -1);
+    if (g_unstick.next > g_unstick.last) { g_unstick.next = -1; return; }  // the last step has had its time and was told
+    if (!ok) { logf("the player could not be let go: no handle"); g_unstick.next = -1; return; }
+    const char* what = "";
+    switch (g_unstick.next) {
+        case 0:
+            loose(h, true);
+            unfreezeAll(h);
+            if (g_myVehicle && call<bool>(N::ENTITY_EXISTS, g_myVehicle)) call(0x61E3F9C208A4F29Dull, h, g_myVehicle, -1);  // SET_PED_INTO_VEHICLE
+            what = "collision on, unfrozen (as many times as frozen), not invincible, events let in, ragdoll allowed";
+            break;
+        case 1: call(N::CLEAR_TASKS_NOW, h, false, false); what = "tasks cleared"; break;
+        case 2:
+            call(N::SET_ENTITY_COLLISION, h, true, false, false);
+            unfreezeAll(h);
+            what = "unfrozen again (as many times as it takes), collision on with other flags";
+            break;
+        case 3: own([h] { alignas(16) Ent ref = h; call(N::NO_LONGER_NEEDED, (void*)&ref); }); what = "given back by the script that held it"; break;
+    }
+    logf("let go, step %d at %.1f %.1f %.1f: %s", g_unstick.next, p.x, p.y, p.z, what);
+    g_unstick.was = p;
+    g_unstick.done = now;
+    g_unstick.next++;
+    g_unstick.at = now + 0.7;
+}
+bool letGo() {
+    unstickStart(3);
+    unstickTick();
+    return true;
+}
+// The freeze is a count in this game: each holding of the player (on opening, and each time a clip comes on stage) adds one,
+// and one "unfrozen" takes one off. Asked until the game says he is not frozen, at most eight times.
+static void unfreezeAll(Ent h) {
+    int n = 0;
+    while (n < 8 && call<bool>(N::IS_FROZEN, h)) { call(N::FREEZE_ENTITY, h, false); n++; }
+    if (n > 2) logf("the player was frozen %d times over: let go %d times", n - 2, n);
+}
 void afterTick() {
     hudHook();
-    if (g_unfreezeAt == 0 || g_open || nowSec() < g_unfreezeAt) return;
-    g_unfreezeAt = 0;
-    if (!call<bool>(N::ENTITY_EXISTS, g_landing)) return;
-    loose(g_landing, true);
-    if (g_myVehicle && call<bool>(N::ENTITY_EXISTS, g_myVehicle)) call(0x61E3F9C208A4F29Dull, g_landing, g_myVehicle, -1);  // SET_PED_INTO_VEHICLE
+    if (g_clearAt && g_open && nowSec() >= g_clearAt) {
+        g_clearAt = 0;
+        clearWorld();
+    }
+    if (g_sweepAt && g_open && g_clip && g_cfg.clearWorld && g_cfg.liveTime && nowSec() >= g_sweepAt) {
+        g_sweepAt = nowSec() + 0.5;
+        clearWorld(true);
+    }
+    if (g_unfreezeAt && !g_open && nowSec() >= g_unfreezeAt) {
+        g_unfreezeAt = 0;
+        unstickStart(2);  // once the ground is there again: the tasks too were what held him once (2026-12-22)
+    }
+    unstickTick();
 }
 
 // The game's own traffic and people go on living as the clip plays, new ones come, and it shows hidden ones again when it
@@ -280,7 +647,21 @@ static void hideOthers() {
     ours.clear();
     for (auto& a : g_actors) if (a.ptr) ours[a.ptr] = true;
     g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [](const Hidden& h) { uint32_t s; return !slotOf(h.pool, h.p, &s) || s != h.slot || ours.count(h.p); }), g_hidden.end());
-    for (size_t i = 0; i < g_hidden.size(); i++) at[g_hidden[i].p] = i;
+    // The handles are looked over now and then. A handle is a record of the script thread that made it in the game's table, and
+    // when that thread ends the game may drop it: the handle then names nothing, "is it visible" says no, and the entity was
+    // never hidden again (the world's traffic drove through a paused clip, 2026-12-23). Such a one is given a new handle.
+    static int look = 0;
+    bool verify = ++look % 15 == 0;
+    int remade = 0, noHandle = 0, shown = 0;
+    for (size_t i = 0; i < g_hidden.size(); i++) {
+        at[g_hidden[i].p] = i;
+        if (!verify) continue;
+        Hidden& k = g_hidden[i];
+        if (call<bool>(N::ENTITY_EXISTS, k.h) && pointerOf(k.pool, k.h) == k.p) continue;
+        Ent fresh = handleOf(k.p);
+        if (fresh && pointerOf(k.pool, fresh) == k.p) { k.h = fresh; remade++; }
+        else noHandle++;
+    }
     for (Pool pl : {Pool::Ped, Pool::Vehicle})
         for (uintptr_t e : live(pl)) {
             if (ours.count(e)) continue;
@@ -291,7 +672,7 @@ static void hideOthers() {
                 uint32_t s;
                 if (!slotOf(pl, e, &s)) continue;
                 h = handleOf(e);
-                if (!h) continue;
+                if (!h) { noHandle++; continue; }
                 bool seen = call<bool>(N::IS_ENTITY_VISIBLE, h);
                 g_hidden.push_back({e, s, pl, h, seen});
                 call(N::FREEZE_ENTITY, h, true);
@@ -300,15 +681,19 @@ static void hideOthers() {
             }
             if (!call<bool>(N::IS_ENTITY_VISIBLE, h)) continue;
             g_reshown++;
+            shown++;
             countNear(e, pl);
             g_hidden[i->second].seen = true;
             call(N::FREEZE_ENTITY, h, true);
             call(N::SET_ENTITY_VISIBLE, h, false);
         }
+    if (verify && (remade || noHandle || shown)) logf("the world's own life: %d handles made anew, %d of the world's without a handle, %d hidden ones the game had shown again (hidden anew)", remade, noHandle, shown);
 }
 
 static void still(float scale) {
-    call(N::SET_TIME_SCALE, std::clamp(scale, 0.001f, 1.f));
+    // The world's time goes on with live_time: hair and cloth are worked out from it, and with it at a thousandth they stayed
+    // where they were while the bodies went by the recording (the pause of the editor, 2026-12-23). The living world is kept out then.
+    call(N::SET_TIME_SCALE, g_cfg.liveTime ? 1.f : std::clamp(scale, 0.001f, 1.f));
     noPopulationNow();
 }
 bool testNoPose, testNoSettle;
@@ -368,9 +753,83 @@ static void camera(const CamPose& c) {
     focusAsked = true;
 }
 
+// What a person held, put into its stand-in's hand. A stand-in made for the clip gets the item once, as the game's
+// weapon cheats give it, and then has it put in its hand or put away as recorded; one that was there already, and the
+// player, only get in hand what they have: nothing is left on anybody.
+static void keepHands(Actor& a, const Track& tr, float t) {
+    const HandKey* k = tr.handAt(t);
+    if (!k || !a.here) return;
+    Ent h = handleOf(a.ptr);
+    if (!h) return;
+    uint32_t key = k->key;
+    for (int i = 0; i < a.refusedN; i++)
+        if (a.refused[i] == key) return;  // the game would not give it: every asking again was a task that never ended (2026-12-23)
+    if (key == a.handNow) {  // the game puts a weapon away at times (a body seated, moved, dressed anew): back in its hand
+        if (!a.spawned && key && g_tick % 15 == 0) {
+            uint64_t out[2] = {};
+            call<bool>(N::CURRENT_PED_WEAPON, h, (void*)out, 0, false);
+            if ((uint32_t)out[0] != key) {
+                call(N::SET_CURRENT_PED_WEAPON, h, key, true, 0, 0, 0, 0);
+                a.rearmed++;
+                if (g_cfg.diagnostics && a.rearmed <= 3) logf("person %d: the game had put its %08X away; in its hand again at %.2f s", a.track, key, t);
+            }
+        }
+        return;
+    }
+    if (a.giveId) return;
+    if (!key || key == kUnarmed || key == a.handBase) {  // nothing in its hand any more
+        if (a.handNow) call(N::SET_CURRENT_PED_WEAPON, h, a.handBase && a.handBase != kUnarmed ? a.handBase : kUnarmed, true, 0, 0, 0, 0);
+        a.handNow = key;
+        return;
+    }
+    bool has = false;
+    for (int i = 0; i < a.gotN; i++) has |= a.got[i] == key;
+    if (!has && !a.spawned) has = call<bool>(N::HAS_PED_GOT_WEAPON, h, key, 0, 0);
+    if (!has && a.spawned && a.collectionOf != key) {  // the synchronous give first, the way spawned people are armed elsewhere (Kerosene's bodyguards, in game): asked with the weapon's own hash for the collection. The task below never ended for a stand-in's pistol (2026-12-23)
+        a.collectionOf = key;
+        call(N::GIVE_WEAPON_COLLECTION, h, key, 0x066532DDu);  // joaat "loadout"
+        has = call<bool>(N::HAS_PED_GOT_WEAPON, h, key, 0, 0);
+        if (g_cfg.diagnostics) logf("person %d: %08X by the synchronous give: %s", a.track, key, has ? "given" : "not given, the task asked for instead");
+    }
+    if (has) { call(N::SET_CURRENT_PED_WEAPON, h, key, true, 0, 0, 0, 0); a.handNow = key; }
+    else if (a.spawned) { a.giveKey = key; a.giveId = beginGive(h, key); }
+}
+
+// A vehicle's doors as recorded. The game is asked only when a door starts to open or shut, or its place moves by a
+// fifth: asked once for where it is going, and it moves the door there as it always does, at its own pace.
+static void keepDoors(Actor& a, const Track& tr, float t) {
+    const DoorKey* k = tr.doorsAt(t);
+    if (!k || !a.here) return;
+    Ent h = handleOf(a.ptr);
+    if (!h) return;
+    size_t at = k - tr.door.data();
+    for (int i = 0; i < k->n; i++) {
+        float want = tr.doorEnd(at, i);
+        DoorAsk ask = doorAsk(want, a.doorCmd[i], a.doorSet[i]);
+        if (ask == kDoorShut) call(N::SET_VEHICLE_DOOR_SHUT, h, i, false);
+        else if (ask == kDoorMove) call(N::SET_VEHICLE_DOOR_CONTROL, h, i, 1, want);
+        else if (a.doorSet[i]) continue;  // nothing new: a door shut from the start is only noted
+        a.doorCmd[i] = want;
+        a.doorSet[i] = true;
+    }
+}
+
 // A vehicle's look and lights.
+// A vehicle the recording has as a wreck from some moment on is made one then, by the game's own exploding of it: that it burns and
+// comes apart as it did. Not undone when the clip is sought back: a wreck stays a wreck ("restage" sets the stage anew).
+static void wreck(Actor& a, const Track& tr, float t) {
+    Ent h = handleOf(a.ptr);
+    a.wrecked = true;
+    call(N::SET_ENTITY_INVINCIBLE, h, false);
+    call(N::SET_VEHICLE_BODY_HEALTH, h, 0.f);
+    call(N::SET_VEHICLE_ENGINE_HEALTH, h, 0.f);
+    call(N::EXPLODE_VEHICLE, h, true, false, Ent{0, 0});
+    logf("vehicle %d: made a wreck at %.2f s", a.track, t);
+}
 static void keepCar(Actor& a, const Track& tr, float t, float far_) {
     a.far_ = far_;
+    if (tr.wrecked >= 0 && t >= tr.wrecked && !a.wrecked && a.dressed) wreck(a, tr, t);
+    if (g_cfg.doors) keepDoors(a, tr, t);
     if (!a.dressed && g_tick % 4 == 0) {
         int left = tr.look.parts.empty() ? 0 : car::dress(a.ptr, tr.look);
         if (left <= 0 || ++a.dressing > 40) {
@@ -387,14 +846,151 @@ static void keepCar(Actor& a, const Track& tr, float t, float far_) {
 }
 
 static bool fadingIn();
+static void actors() {  // the log: where the clip's actors are
+    int there = 0, fresh = 0, making = 0, waiting = 0, givenUp = 0;
+    for (auto& a : g_actors) { there += a.ptr != 0; fresh += a.spawned; making += a.birth != 0; waiting += !a.ptr && !a.birth && !a.failed; givenUp += a.failed; }
+    logf("actors at %.2f s: %zu, there %d (made new %d), being made %d, waiting %d, given up %d", g_at, g_actors.size(), there, fresh, making, waiting, givenUp);
+}
+
+// The particle effects on playback (FxKey; ptx.cpp names the natives): one started again at its place by the native of its family.
+struct FxLive { int handle; const FxKey* of; };
+static std::vector<FxLive> g_fxLive;      // the keyed family's, with their handles
+void fxStop() {
+    if (!g_fxLive.empty()) {
+        for (auto& f : g_fxLive) call(N::PTF_REMOVE, f.handle, false);
+        if (g_cfg.diagnostics) logf("effects let go of: %zu still held", g_fxLive.size());
+    }
+    g_fxLive.clear();
+}
+static void fxCome(const Clip& c) {  // a clip on stage: its effects' assets asked for now, that they are loaded when wanted
+    fxStop();
+    g_fxAsked.clear();
+    for (const auto& f : c.fxs)
+        if (f.asset && std::find(g_fxAsked.begin(), g_fxAsked.end(), f.asset) == g_fxAsked.end() && g_fxAsked.size() < 64) {
+            g_fxAsked.push_back(f.asset);
+            call(N::PTF_ASSET_REQUEST, f.asset);
+        }
+    if (!c.fxs.empty()) logf("the clip's effects: %zu, their assets %zu (%d of them known by name)", c.fxs.size(), g_fxAsked.size(), (int)std::count_if(c.fxs.begin(), c.fxs.end(), [](const FxKey& f) { return f.asset != 0; }));
+}
+static void fxGo(const FxKey& f, float t) {
+    if (!g_cfg.particles) return;
+    uint32_t use = f.asset ? f.asset : ptx::kAnyAsset;  // the asset's name when the clip knows it, else any but zero
+    if (f.asset && !call<bool>(N::PTF_ASSET_LOADED, f.asset)) {  // not there (a clip of another session, asked for a moment ago): none this time
+        call(N::PTF_ASSET_REQUEST, f.asset);
+        static double told = -100;
+        static uint32_t toldOf = 0;
+        if (g_cfg.diagnostics && (f.asset != toldOf || nowSec() - told > 2)) { told = nowSec(); toldOf = f.asset; logf("effect %08X at %.2f s: its asset %08X is not loaded, asked for it again: none made", f.effect, t, f.asset); }
+        return;
+    }
+    call(N::PTF_USE_ASSET, use);  // for the next start alone
+    V3 turn = g_cfg.particleTurn ? eulerFromQuat(quatFromBasis({f.m[0], f.m[1], f.m[2]}, {f.m[3], f.m[4], f.m[5]}, {f.m[6], f.m[7], f.m[8]})) : V3{};  // the three vectors the engine kept of the effect's turn, back as the angles it makes them of: its order is yaw about Z, then pitch about X, then roll about Y, the camera's (its function 0x1180580 asked on 2026-12-23, eight turns, all matching)
+    float scale = f.scale >= 0 && f.scale < 50 ? f.scale : 1.f;
+    static int told = 0;  // the first few of each clip in the log
+    static double toldAt = -1;
+    if (toldAt != g_clipAt) { toldAt = g_clipAt; told = 0; }
+    if (f.cls == -1) {
+        int h = call<int>(N::PTF_AT_PLACE_KEYED, f.effect, f.p, turn, scale, false, false, false, 0, (int)f.seed);
+        if (h <= 0 && !g_fxLive.empty()) {  // no handle to be had (the game keeps a few): the one held longest let go of, and once more
+            call(N::PTF_REMOVE, g_fxLive.front().handle, false);
+            g_fxLive.erase(g_fxLive.begin());
+            call(N::PTF_USE_ASSET, use);
+            h = call<int>(N::PTF_AT_PLACE_KEYED, f.effect, f.p, turn, scale, false, false, false, 0, (int)f.seed);
+            if (g_cfg.diagnostics) logf("effect %08X at %.2f s: no handle to be had, the one held longest let go of%s", f.effect, t, h > 0 ? ", then made" : ", and still none: not made");
+        }
+        if (h <= 0) {
+            if (g_cfg.diagnostics && told < 30) { told++; logf("effect %08X at %.2f s: not made (no handle)", f.effect, t); }
+            return;
+        }
+        g_fxLive.push_back({h, &f});
+    } else call(N::PTF_AT_PLACE, f.effect, f.p, turn, scale, false, false, false, 0, (int)f.seed);
+    if (g_cfg.diagnostics && told < 30) { told++; logf("effect made again at %.2f s: %08X of %08X, %s, scale %.2f%s", t, f.effect, f.asset, f.cls == -1 ? "keyed" : "one that ends by itself", scale, g_cfg.particleTurn ? ", turned" : ""); }
+}
 void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float timeScale) {
     if (!g_open) return;
     if (g_restage.exchange(false)) setClip(nullptr);
     if (c != g_clip) setClip(c);
     hideHud = true;
     g_at = t;
-    still(timeScale < 0.01f && fadingIn() ? 1.f : timeScale);  // while it plays the time they need passes anyway
+    static double ownedAt = -100;
+    static int late = 0;
+    if (g_cfg.diagnostics && ((nowSec() - g_clipAt > 1.5 && ownedAt < g_clipAt) || spawnLate.load() != late)) {  // once the clip is on stage, and whenever a create task gave up
+        ownedAt = g_clipAt;
+        late = spawnLate.load();
+        diag::owned(true);
+        actors();
+    }
+    // The world's speed while a clip plays: the clip's own (a fade needs the time to pass), or with frozen_world a creep, as in the idle editor: the actors are
+    // placed and posed by the recording anyway, and what lives its own life in the world (traffic, the police, hair and cloth) stands still
+    still(fadingIn() && (timeScale < 0.01f || g_cfg.frozenWorld) ? 1.f : g_cfg.frozenWorld ? 0.001f : timeScale);
+    // The explosions of the recording, made again by ADD_EXPLOSION as the clip goes past them one frame at a time; a jump over them (a
+    // seek, the start of the clip) makes none, and the paused picture repeats none
+    static const Clip* bangOf = nullptr;
+    static size_t bangAt = 0;
+    static float bangTime = -1;
+    static double bangStage = -1;
+    if (bangStage != g_clipAt) { bangStage = g_clipAt; bangOf = nullptr; }  // another clip on stage (the same address may be another clip's now)
+    if (!c->bangs.empty()) {
+        if (c.get() != bangOf || t < bangTime) {
+            bangOf = c.get();
+            bangAt = 0;
+            while (bangAt < c->bangs.size() && c->bangs[bangAt].t <= t) bangAt++;
+        } else if (t - bangTime > 0 && t - bangTime <= 0.3f) {
+            while (bangAt < c->bangs.size() && c->bangs[bangAt].t <= t) {
+                const Bang& b = c->bangs[bangAt++];
+                int kind = b.type == 0 && g_cfg.grenadeAs > 0 ? g_cfg.grenadeAs : b.type;  // a grenade's has no look of its own made by ADD_EXPLOSION: made as another kind if one is set, else as it is (it still pushes)
+                bool own = false;  // a vehicle's own, made by its exploding: not made twice. Not a grenade's: that is what made the vehicle explode, and is made as any other (a van blown up by one showed neither blast, 2026-12-23)
+                if (b.type != 0)
+                    for (const auto& tr : c->tracks) {
+                        V3 p;
+                        Quat q;
+                        if (!tr.type || tr.wrecked < 0 || std::abs(tr.wrecked - b.t) > 0.6f || !tr.at(tr.wrecked, p, q)) continue;
+                        own |= length(p - b.p) < 7.f;
+                    }
+                if (kind >= 0 && !own) {
+                    call(N::ADD_EXPLOSION, b.p, kind, b.radius > 0 && b.radius < 100 ? b.radius : 5.f, b.a != 0, b.b != 0, b.reach > 0 ? b.reach : 0.f);
+                    if (g_cfg.diagnostics) logf("explosion made again at %.2f s: kind %d%s", t, b.type, kind != b.type ? " (a grenade's, as this kind)" : "");
+                }
+            }
+        } else
+            while (bangAt < c->bangs.size() && c->bangs[bangAt].t <= t) bangAt++;
+        bangTime = t;
+    }
+    // The particle effects of the recording (ptx.cpp), started again by the natives as the clip goes past them one frame at a time, as
+    // the explosions: a jump over them makes none, and the paused picture repeats none. Each where it started, as the engine had it
+    // turned (or not turned: particle_turn). The keyed family gives a handle, let go of when the engine let the recorded one go, or when
+    // the game has none of it any more, and at the latest when the clip leaves the stage.
+    static const Clip* fxOf = nullptr;
+    static size_t fxAt = 0;
+    static float fxTime = -1;
+    static double fxStage = -1;
+    if (fxStage != g_clipAt) { fxStage = g_clipAt; fxOf = nullptr; }
+    if (c.get() != fxOf || t < fxTime) {
+        fxOf = c.get();
+        fxStop();
+        fxAt = 0;
+        while (fxAt < c->fxs.size() && c->fxs[fxAt].t <= t) fxAt++;
+    } else if (t - fxTime > 0 && t - fxTime <= 0.3f) {
+        while (fxAt < c->fxs.size() && c->fxs[fxAt].t <= t) fxGo(c->fxs[fxAt++], t);
+    } else
+        while (fxAt < c->fxs.size() && c->fxs[fxAt].t <= t) fxAt++;
+    fxTime = t;
+    for (size_t i = 0; i < g_fxLive.size();) {  // the keyed ones: let go when the engine let the recorded one go, or as soon as the game has none of it any more (its handles are few, 128: in a fight they were out in a second, 2026-12-23)
+        bool ended = g_fxLive[i].of->end >= 0 && t >= g_fxLive[i].of->end;
+        if (ended || !call<bool>(N::PTF_EXISTS, g_fxLive[i].handle)) {
+            if (ended) call(N::PTF_REMOVE, g_fxLive[i].handle, false);
+            g_fxLive.erase(g_fxLive.begin() + i);
+        } else i++;
+    }
     camera(cam);
+    {  // a long frame said: the simulations of cloth and hair are worked out with the time between frames (a hitch throws them)
+        static double last = 0, said = 0;
+        double now = nowSec();
+        if (last && g_open && now - last > 0.12 && g_cfg.diagnostics && now - said > 1) {
+            said = now;
+            logf("a frame of %.0f ms: the game stood still", (now - last) * 1000.0);
+        }
+        last = now;
+    }
     double began = nowSec(), placed = 0, posed = 0;
     // one new one a frame: the one needed first, and of those the nearest
     auto need = [&](const Track& tr) {
@@ -417,13 +1013,18 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         float n = need(tr);
         if (!next || n < nextNeed) { next = &a; nextNeed = n; }
     }
-    if (next && there >= kMost) {  // the game has no room for more: in place of the one needed least
-        Actor* least = nullptr;
-        float most = nextNeed + 20;
-        for (auto& a : g_actors)
-            if (a.spawned && a.ptr && !a.inView) { float n = need(c->tracks[a.track]); if (n > most) { most = n; least = &a; } }
-        if (least) { let(*least); least->spawned = false; least->visible = true; least->here = false; }
-        next = nullptr;
+    if (next) {  // the game has no room for more (some 200 of a script's, and 98 vehicles or 120 peds by ViceHook's findings): in place of the one needed least
+        int kind = (int)next->pool;
+        int of[3] = {};
+        for (auto& a : g_actors) of[(int)a.pool] += a.ptr || a.birth;
+        if (there >= kMost || of[kind] >= kMostOf[kind]) {
+            Actor* least = nullptr;
+            float most = nextNeed + 20;
+            for (auto& a : g_actors)
+                if (a.spawned && a.ptr && !a.inView && (int)a.pool == kind) { float n = need(c->tracks[a.track]); if (n > most) { most = n; least = &a; } }
+            if (least) { let(*least); least->spawned = false; least->visible = true; least->here = false; }
+            next = nullptr;
+        }
     }
     if (next && births < 12) {
         const Track& tr = c->tracks[next->track];
@@ -451,17 +1052,43 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             uintptr_t e = 0;
             int r = pollSpawn(a.birth, &e);
             if (r) a.birth = 0;
-            if (r > 0 && slotOf(a.pool, e, &a.slot)) { a.ptr = e; a.spawned = true; a.born = nowSec(); a.dressed = a.given = false; a.dressing = a.settled = 0; a.missing = 0; hold(a); }
+            if (r > 0 && slotOf(a.pool, e, &a.slot)) {  // a loose thing has no look to give: it is as it is
+                a.ptr = e; a.spawned = true; a.born = nowSec(); a.dressed = tr.type == 2; a.given = false; a.dressing = a.settled = 0; a.missing = 0; hold(a); if (a.dressWanted) look::begin(a.dress, tr.outfit);
+            }
             else if (r && a.tries++ < 2) a.asked = nowSec();
-            else if (r) { a.failed = true; logf("the game made no %s of model 0x%016llX", a.pool == Pool::Ped ? "ped" : "vehicle", tr.model); }
+            else if (r) {
+                a.failed = true;
+                logf("the game made no %s of model 0x%016llX", a.pool == Pool::Ped ? "ped" : a.pool == Pool::Vehicle ? "vehicle" : "object", tr.model);
+                if (g_cfg.diagnostics) { diag::owned(); actors(); }
+            }
         }
         if (!a.ptr) continue;
+        if (a.giveId) {  // an item on its way into the stand-in
+            uintptr_t item = 0;
+            int r = pollSpawn(a.giveId, &item);
+            if (r) {
+                a.giveId = 0;
+                if (r < 0) {
+                    if (g_cfg.diagnostics) logf("person %d: the game would not give it 0x%08X (%s)", a.track, a.giveKey, a.refusedN < 4 ? "not asked for again" : "not asked for again this time");
+                    if (a.refusedN < 4) a.refused[a.refusedN++] = a.giveKey;
+                } else if (a.gotN < 4) a.got[a.gotN++] = a.giveKey;
+            }
+        }
+        if (a.dress.state > 0 && look::step(a.dress, handleOf(a.ptr))) {
+            pose::setDressed(a.pose, a.dress.state == 3);  // in the recording's clothes its garments go by size (mapGroups)
+            if (g_cfg.diagnostics) logf("person %d: %s (%.2f s after it was made)", a.track, a.dress.state == 3 ? "its stand-in is dressed as recorded" : "the clothes of the recording could not be put on its stand-in", nowSec() - a.born);
+        }
         a.inView = here && [&] { V3 to = p - cam.pos; return length(to) > 0.1f && rotate(cam.rot, {0, 1, 0}).x * to.x + rotate(cam.rot, {0, 1, 0}).y * to.y + rotate(cam.rot, {0, 1, 0}).z * to.z > 0.8f * length(to); }();
-        if (tr.type) keepCar(a, tr, t, length((here ? p : tr.x.front().p) - cam.pos));
+        if (tr.type == 1) keepCar(a, tr, t, length((here ? p : tr.x.front().p) - cam.pos));
+        else if (tr.type == 0 && g_cfg.weapons) keepHands(a, tr, t);
         if (here != a.visible) { call(N::SET_ENTITY_VISIBLE, handleOf(a.ptr), here); a.visible = here; }
+        if (tr.player && here && g_tick % 30 == 0 && !call<bool>(N::IS_ENTITY_VISIBLE, handleOf(a.ptr))) {  // the game hides a body again at times (Kerosene shows its new ped again for 2 s): the player, not drawn for a whole clip on 2026-12-23, is shown again
+            call(N::SET_ENTITY_VISIBLE, handleOf(a.ptr), true);
+            logf("the player was not drawn: shown again at %.2f s", t);
+        }
         // A new vehicle's tyres may be drawn far from its wheels after a while, unless it was put somewhere anew once it
         // was complete: done twice, as a rule before it comes into the picture.
-        bool settle = tr.type && a.spawned && a.dressed && a.settled < 2 && nowSec() - a.born > 0.8 + a.settled && !testNoSettle;
+        bool settle = tr.type == 1 && a.spawned && a.dressed && a.settled < 2 && nowSec() - a.born > 0.8 + a.settled && !testNoSettle;
         a.settled += settle;
         if (!here) {
             pose::clearReplay(a.pose);
@@ -469,14 +1096,46 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             continue;
         }
         double t0 = nowSec();
-        setTransform(a.ptr, p, q, settle || length(p - a.last) > 5.f);
+        if (a.pool == Pool::Ped && (g_cfg.actorLodHold || g_cfg.keepVisible)) holdLod(a);
+        if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
+        if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
+        if (seat(a, tr, t)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
+            pose::clearReplay(a.pose);
+            V3 at;
+            Quat toward;
+            transformOf(a.ptr, at, toward);
+            float drift = length(at - p);
+            if (drift > 0.3f) {
+                setTransform(a.ptr, p, q, drift > 5.f);
+                if (drift > 1.f && ++a.seatDrift <= 2) logf("person %d: seated in vehicle %d, but %.1f m from where the recording has it: placed there too", a.track, tr.stateAt(t) ? tr.stateAt(t)->vehicle : -1, drift);
+            }
+            if (g_tick % 15 == 0 && !call<bool>(N::IS_ENTITY_VISIBLE, handleOf(a.ptr))) call(N::SET_ENTITY_VISIBLE, handleOf(a.ptr), true);  // shown again, should the game hide it with its vehicle
+            a.last = p;
+            a.lastAt = nowSec();
+            continue;
+        }
+        if (tr.type == 1 && nowSec() - a.carrying < 0.5 && length(p - a.last) > 0.05f) {  // somebody sits in it by the game's own seating, and it moves: placed by the game's own command, which carries a seated body along. The matrix setter does not: the body was left where it had got in, 11 and 29 m behind (2026-12-23)
+            Ent vh = handleOf(a.ptr);
+            if (vh) {
+                call(N::ENTITY_COORDS_NO_OFFSET, vh, p, true, true, true, 0.f);
+                if (g_cfg.diagnostics && ++a.carried == 1) logf("vehicle %d: placed by the game's own command from now on, somebody seated in it", a.track);
+            }
+        }
+        if (g_cfg.actorPlace) setTransform(a.ptr, p, q, settle || g_cfg.actorWarp || length(p - a.last) > 5.f);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
+        if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
+            float dt = (float)std::max(0.001, nowSec() - a.lastAt);
+            V3 v = (p - a.last) * (1.f / dt);
+            if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
+        }
+        a.lastAt = nowSec();
         double t1 = nowSec();
         placed += t1 - t0;
         a.last = p;
-        if (testNoPose && tr.type) { pose::clearReplay(a.pose); continue; }
-        if (tr.pose.sample(t, g_bones)) {
+        if (testNoPose) { pose::clearReplay(a.pose); continue; }  // people too (it was vehicles and loose things only until 2026-12-23: the test "nopose" told nothing of people)
+        pose::Layout layout;
+        if (tr.pose.sample(t, g_bones, &layout)) {
             pose::setSkeleton(a.pose, skeletonOf(a.ptr));
-            pose::setReplay(a.pose, tr.pose.layout, g_bones);
+            pose::setReplay(a.pose, layout, g_bones);
         }
         posed += nowSec() - t1;
     }
@@ -505,7 +1164,7 @@ void dumpWheels(const std::string& name) {  // tests: the nearest car's wheels, 
     uint64_t list;
     memcpy(&n, head + 0x94, 4);
     memcpy(&list, head + 0x98, 8);
-    logf("wheels of vehicle %d: component %p, count %u, list %llX, pose keys %zu bones %u", b->track, c, n, list, g_clip->tracks[b->track].pose.times.size(), g_clip->tracks[b->track].pose.layout.bones);
+    logf("wheels of vehicle %d: component %p, count %u, list %llX, pose keys %zu bones %u", b->track, c, n, list, g_clip->tracks[b->track].pose.times.size(), g_clip->tracks[b->track].pose.bones());
     std::ofstream o(dataDir() / wide(name + ".bin"), std::ios::binary);
     static uint8_t w[0x1400];
     for (int i = 0; i < 4 && i < (int)(n & 0xFF); i++) {
@@ -529,6 +1188,60 @@ void logCars() {
     for (auto& a : g_actors) if (a.pool == Pool::Vehicle && a.ptr && a.here) { auto& t = g_clip->tracks[a.track]; say(a.spawned ? "new car" : "same car", a.track, a.ptr, &t.look, t.lightsAt(g_at)); logf("   %.0f m away, dressed %d after %d steps", a.far_, a.dressed, a.dressing); }
 }
 // what is in the world and not of the clip
+// Are there two of a person? The user sees a body stand in the clip's pose while its cloth and hair play another animation,
+// "a friend who is a suit": that is what two bodies in one place look like, one of them not drawn. For each person on stage: every
+// other live body of the same model within 0.6 m, with what the game says of it (visible, alpha, frozen, the kind of population).
+static std::vector<uintptr_t> s_dupePeds;  // not of this frame: the guard below may not sit over a thing that has to be undone
+static bool placeSafe(uintptr_t e, V3& p, Quat& q) {
+    __try { transformOf(e, p, q); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static int seenOf(uintptr_t e) {  // what the game says of a body, each asked under its own guard: -1 when it cannot be asked
+    Ent h = handleIfAny(e);
+    if (!h) return -1;
+    int r = 0;
+    __try { r = call<int>(N::ENTITY_POPULATION_TYPE, h); } __except (EXCEPTION_EXECUTE_HANDLER) { r = -2; }
+    return r;
+}
+static int visibleOf(uintptr_t e) {
+    Ent h = handleIfAny(e);
+    if (!h) return -1;
+    int r = 0;
+    __try { r = call<bool>(N::IS_ENTITY_VISIBLE, h) ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { r = -2; }
+    return r;
+}
+static bool describeDupe(const Actor& a, Ent ha, uint64_t model, uintptr_t e, float d, bool ours) {
+    uint64_t m2 = 0;
+    __try { m2 = modelByStore(e); } __except (EXCEPTION_EXECUTE_HANDLER) { m2 = 0; }
+    logf("dupe: person %d (%s, %p) has %s body %p at %.2f m: model %016X %s%s", a.track, a.spawned ? "a stand-in" : "one that was recorded", (void*)a.ptr,
+         d <= 0.6f ? "within it" : "near it", (void*)e, (double)d, (unsigned long long)m2, model && m2 == model ? "the same" : "another", ours ? ", of the clip" : ", NOT of the clip");
+    logf("dupe:   the actor: visible %d, kind %d; the other: visible %d, kind %d", visibleOf(a.ptr), seenOf(a.ptr), visibleOf(e), seenOf(e));
+    return true;
+}
+void logDupes() {
+    s_dupePeds = live(Pool::Ped);
+    int pairs = 0, actors = 0;
+    for (const auto& a : g_actors) {
+        if (a.pool != Pool::Ped || !a.ptr || !alive(a)) continue;
+        actors++;
+        V3 p;
+        Quat q;
+        if (!placeSafe(a.ptr, p, q)) continue;
+        uint64_t model = modelByStore(a.ptr);
+        Ent ha = handleIfAny(a.ptr);
+        for (uintptr_t e : s_dupePeds) {
+            if (e == a.ptr) continue;
+            V3 p2;
+            Quat q2;
+            if (!placeSafe(e, p2, q2)) continue;
+            float d = length(p2 - p);
+            if (d > 0.6f && !(model && modelByStore(e) == model && d < 3.f)) continue;
+            bool ours = false;
+            for (const auto& o : g_actors) ours |= o.ptr == e;
+            pairs += describeDupe(a, ha, model, e, d, ours);
+        }
+    }
+    logf("dupes: %d people on stage looked at, %d other bodies near them; %zu people live in all", actors, pairs, s_dupePeds.size());
+}
 void logStrays() {
     static std::map<uintptr_t, V3> was;
     int n[2] = {}, seen[2] = {}, moving[2] = {}, noHandle[2] = {}, known_ = 0;
@@ -569,11 +1282,11 @@ bool complete() {
         if (a.failed || a.given || away(tr) > 0.2f || (!a.ptr && !a.model.ok)) continue;
         bool done = a.dressed && (!a.spawned || a.settled >= 2);
         if (a.ptr && !a.inView && done) { a.missing = 0; continue; }
-        const char* why = !a.ptr ? "not there" : !tr.type ? nullptr : !done ? "without its look" : a.here && coarse(a) ? "in low detail" : nullptr;
-        if (why && !a.missing) logf("waiting for %s %d, %s, %.0f m away, at %.2f s", tr.type ? "vehicle" : "person", a.track, why, a.far_, g_at);
+        const char* why = !a.ptr ? "not there" : tr.type == 0 ? (a.dress.state > 0 && a.dress.state < 3 ? "in other clothes yet" : nullptr) : !done ? "without its look" : tr.type == 1 && a.here && coarse(a) ? "in low detail" : nullptr;
+        if (why && !a.missing) logf("waiting for %s %d, %s, %.0f m away, at %.2f s", tr.type == 1 ? "vehicle" : tr.type == 2 ? "thing" : "person", a.track, why, a.far_, g_at);
         if (!why) { a.missing = 0; continue; }
         if (!a.missing) a.missing = nowSec();
-        if (nowSec() - a.missing > (a.ptr ? 5 : noRoom ? 1 : 15)) { a.given = true; logf("%s %d stays %s at %.2f s: not waited for any longer", tr.type ? "vehicle" : "person", a.track, why, g_at); continue; }
+        if (nowSec() - a.missing > (a.ptr ? 5 : noRoom ? 1 : 15)) { a.given = true; logf("%s %d stays %s at %.2f s: not waited for any longer", tr.type == 1 ? "vehicle" : tr.type == 2 ? "thing" : "person", a.track, why, g_at); continue; }
         all = false;
     }
     return all;

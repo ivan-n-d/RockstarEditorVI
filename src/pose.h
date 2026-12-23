@@ -7,32 +7,57 @@ enum : uint8_t { kNone = 0, kDefault = 1, kValue = 2 };  // what a bone's channe
 struct Bone { Quat q; V3 p; uint8_t qs = 0, ps = 0; };
 struct Layout {  // bones per group: how bone indexes of one skeleton map to another
     std::vector<uint16_t> groups;
+    std::vector<uint64_t> ids;  // per group: the address of its bone data when recorded, which tells a garment from another of the same size; empty in clips before format 5
     uint32_t bones = 0;
     bool operator==(const Layout& o) const { return groups == o.groups; }
 };
 struct Frame { Layout layout; std::vector<Bone> bones; };
 
-// A recorded pose track: a reference pose, then per key only the bones that differ from it.
+// A recorded pose track: per layout a reference pose, then per key only the bones that differ from it. A body changes
+// its layout when it takes something in hand or loses a hat: such frames go on in the same track, in a second layout.
 struct Track {
-    Layout layout;
-    std::vector<Bone> ref;
+    static constexpr size_t kMostLayouts = 16;
+    std::vector<Layout> layouts;          // the layouts met, in order
+    std::vector<std::vector<Bone>> refs;  // each layout's reference pose: its first frame
+    std::vector<uint8_t> seg;             // per key: which of them
     std::vector<float> times;
     std::vector<uint64_t> offsets;
     std::vector<uint8_t> data;
     void add(float t, const Frame& f);
-    bool sample(float t, std::vector<Bone>& out) const;  // interpolated
-    size_t bytes() const { return data.size() + ref.size() * sizeof(Bone) + times.size() * 12; }
+    bool sample(float t, std::vector<Bone>& out, Layout* layout = nullptr) const;  // interpolated; and in which layout
+    uint32_t misses = 0;  // frames not added: kMostLayouts layouts met already; not saved
+    size_t bytes() const;
+    uint32_t bones() const { return layouts.empty() ? 0 : layouts[0].bones; }  // of the first layout
 private:
     void decode(size_t i, std::vector<Bone>& out) const;
 };
 
+// Which group of the recording each group of a skeleton is: the body's own (the first) by index, -1 for a garment the
+// recording has no counterpart for. A garment that the recording knows by its bone data's address (ids) goes by that
+// and by nothing else; one it knows only by its size goes by size, in order, the most bones matched.
+void mapGroups(uint32_t n, const uint32_t* groups, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed = false);
+
 bool install();  // hooks the pose routine and the cloth job
+void trace(float seconds);  // the dev command "ptrace": for that long counts what evaluates and copies the bones of the bodies held, and logs it
 extern std::atomic<uint32_t> calls, captured, replayed;  // counters for the log
+extern std::atomic<uint32_t> earlyBy;     // how often the recording went into a pose frame before the copies were made out of it
+extern std::atomic<int> earlyOn;          // earlyc: 1 the commit at the pose job (the default), 2 before the copies too (the test), 0 off
+extern std::atomic<uint32_t> g_badBones;       // passes whose skeleton held a value that is no number or too large
+extern std::atomic<uint32_t> animLodFixed;     // the detail of an animation object set back to 0 (lod.cpp)
+uintptr_t bodyOf(int slot);                   // the record of the body a job of the slot's names itself by, 0 when none
+void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)
+void jslotsStatus();                          // the dev command "jslots"
+extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
+extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
+extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged
+extern std::atomic<uint32_t> g_jobs[16];  // counted since the command, see jtraceStatus
+void jtraceStatus();                     // the dev command "jtrace" without a number
 
 // Slots, by tick thread. A slot follows one skeleton.
 int acquire();
 void release(int slot);
 void setSkeleton(int slot, uintptr_t state);
+void setDressed(int slot, bool on);  // the body wears the recording's clothes, or is the one recorded (see mapGroups)
 void requestCapture(int slot);
 bool takeCapture(int slot, Frame& out);               // true once the requested pose has come
 void setReplay(int slot, const Layout& layout, std::vector<Bone>& bones);  // swaps bones in
