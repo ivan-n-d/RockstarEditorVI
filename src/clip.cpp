@@ -197,7 +197,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 9;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
+constexpr uint32_t kMagic = 0x43365652, kVersion = 10;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -301,6 +301,41 @@ static bool open(In& i, const std::filesystem::path& p) {
     i.f.open(p, std::ios::binary);
     return !ec && i.f;
 }
+// A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
+// the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
+// the named vehicle stands within 8 m of the person it stays; else the recorded vehicle nearest the person, within 6 m, is named.
+static void repairSeats(Clip& c) {
+    uint32_t right = 0, other = 0, none = 0;
+    for (auto& t : c.tracks) {
+        if (t.type != 0) continue;
+        for (auto& s : t.states) {
+            if (s.state != kInVehicle) continue;
+            V3 p;
+            Quat q;
+            if (!t.at(s.t, p, q)) continue;
+            V3 w;
+            Quat z;
+            if (s.vehicle >= 0 && s.vehicle < (int)c.tracks.size() && c.tracks[s.vehicle].type == 1 && c.tracks[s.vehicle].at(s.t, w, z) && length(w - p) <= 8.f) {
+                right++;
+                continue;  // the vehicle named stands by the person
+            }
+            int best = -1;
+            float bestD = 6.f;
+            for (size_t v = 0; v < c.tracks.size(); v++) {
+                if (c.tracks[v].type != 1 || !c.tracks[v].at(s.t, w, z)) continue;
+                float d = length(w - p);
+                if (d < bestD) bestD = d, best = (int)v;
+            }
+            if (best >= 0) s.vehicle = best, other++;
+            else none++;
+        }
+    }
+    if (other || none)
+        logf("a clip of an earlier build: %u of its \"in vehicle\" keys named another vehicle (the recorder's fault of before build 69): %u put right by the places, %u with no recorded vehicle near the person",
+             other + none, other, none);
+    if (g_cfg.diagnostics) logf("seats of the clip: %u keys name the vehicle the person sits in", right);
+}
+
 std::shared_ptr<Clip> loadClip(const std::string& id) {
     In i;
     auto c = std::make_shared<Clip>();
@@ -396,6 +431,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         std::sort(c->fxs.begin(), c->fxs.end(), [](const FxKey& a, const FxKey& b) { return a.t < b.t; });
     }
     if (c->version < 3) steadyTimes(*c);
+    if (c->version < 10) repairSeats(*c);
     extendTracks(*c);
     c->objects = 0;
     for (const auto& t : c->tracks) c->objects += t.type == 2;

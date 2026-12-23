@@ -812,3 +812,21 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
 - **Seen in game by the user (2026-12-24, build 68): the artifacts are gone completely.** The stretched skin and cloth came of the
   mod holding every body of a clip at LOD 0 while the engine posed the far ones at detail 3 (few bones), and of the engine's focus
   left where the camera was when the editor opened (67, 68). The user's task list is `docs/tasks.md` from this day.
+
+## The person who vanished on getting into a car (build 69, 2026-12-24)
+
+- **The user saw it:** a woman gets into a car and vanishes at once; the car drives off as if somebody sat at the wheel; her getting in is
+  jerky. The log: "person 5: put into seat -1 of vehicle 28 at 15.53 s", and at once "seated in vehicle 28, but 79.7 m from where the
+  recording has it: placed there too".
+- **The clip told it (`tools\clipinfo.py`'s reader):** person 5 stood at (-1232, 7054) all the time; the vehicle her key named, track
+  28, a parked one at (-1304, 7088), 79 m away, never moving; the car by her was track 23 (0.6 m). **Of 114 "in vehicle" keys of that
+  clip not one named the vehicle the person sat in**; each named one five tracks further.
+- **The recorder's fault (`recorder.cpp`, the save):** the tracks of people that could not be posed were taken out first, then those with
+  less than two places, and only after the second lot were the numbers of the tracks others name put right (`went`, `put`): every track
+  after the first lot kept a number too high by that lot's count (five here).
+- **Build 69:** both lots go at once and the numbers are put right once. A clip of an earlier build is put right as it is read
+  (`repairSeats` in clip.cpp, files before version 10): a key keeps its vehicle where that one stands within 8 m of the person at that
+  moment, else the recorded vehicle nearest the person, within 6 m, is named; said in the log. On the old clip by the same rule: 70 keys
+  put right, each by five tracks, the right vehicle 0.4 to 1.2 m from the person. And a person is put into a seat only where the recording
+  has the vehicle within 8 m of it (`seat()`: "left on foot" otherwise): never drawn out of its place and back again. The user has
+  deleted his clips and records new ones; nothing of build 69 seen in game yet.

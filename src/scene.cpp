@@ -55,6 +55,7 @@ struct Actor {
     int seatTries = 0;
     int seatDrift = 0;                  // how often it was found away from where the recording has it, and told of
     double seatAt = 0;
+    float seatSaid = -1.f;              // the key of the recording last said of as naming a vehicle far from the person
     double carrying = -100;             // vehicles: when somebody was last seated in it by the game
     int carried = 0;                    // and how often it was placed by the game's own command for that
     int brainSaid = 0;                  // how often the log told of its stopped brain
@@ -361,7 +362,7 @@ static void clearWorld(bool again = false) {
 // the game seats, with what it simulates on the body going with it. The seat natives: SET_PED_INTO_VEHICLE(ped, vehicle, seat) with
 // -1 the driver's seat, 0.. a passenger's and -2 the first free one, nothing done when the seat is taken; IS_PED_IN_VEHICLE to
 // see whether it took; _WARP_PED_OUT_OF_VEHICLE when the recording has it out again (research\replay-natives.md).
-static bool seat(Actor& a, const Track& tr, float t) {
+static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
     if (tr.type != 0 || !g_cfg.nativeSeat || tr.player || !a.ptr) return false;
     const StateKey* k = tr.stateAt(t);
     bool want = false;
@@ -379,6 +380,18 @@ static bool seat(Actor& a, const Track& tr, float t) {
     if (a.seated) {
         if (call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false)) { v->carrying = nowSec(); return true; }
         a.seated = false;
+    }
+    {  // the recording has the vehicle by the person: where it is put, the person is; otherwise it would be drawn out of its place and back
+        V3 w;
+        Quat z;
+        float apart = g_clip->tracks[k->vehicle].at(t, w, z) ? length(w - p) : 1e9f;
+        if (apart > 8.f) {
+            if (a.seatSaid != k->t) {
+                a.seatSaid = k->t;
+                logf("person %d: the recording has it in vehicle %d at %.2f s, but their places are %.0f m apart: left on foot", a.track, k->vehicle, t, (double)apart);
+            }
+            return false;
+        }
     }
     if (a.seatKey != k->t) { a.seatKey = k->t; a.seatTries = 0; }  // another piece of the recording: the seat as recorded again
     double now = nowSec();
@@ -1130,7 +1143,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         if (a.pool == Pool::Ped && (g_cfg.actorLodHold || g_cfg.keepVisible)) holdLod(a);
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
-        if (seat(a, tr, t)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
+        if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
             V3 at;
             Quat toward;

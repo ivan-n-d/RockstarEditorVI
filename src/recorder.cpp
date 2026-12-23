@@ -271,10 +271,16 @@ static void finish(bool save) {
         }
     // Bodies of which nothing could be posed (an animal that showed a skeleton late, or not for long): not in the file. Their
     // stand-ins would be statues (2026-12-23)
-    c->tracks.erase(std::remove_if(c->tracks.begin(), c->tracks.end(), [](const Track& t) { return t.type == 0 && !t.player && t.pose.times.empty(); }), c->tracks.end());
-    std::vector<int32_t> went(c->tracks.size(), -1);  // where each track went when those with less than two places left: the tracks others name are put right
-    for (size_t i = 0, k = 0; i < c->tracks.size(); i++) if (c->tracks[i].x.size() >= 2) went[i] = (int32_t)k++;
-    c->tracks.erase(std::remove_if(c->tracks.begin(), c->tracks.end(), [](const Track& t) { return t.x.size() < 2; }), c->tracks.end());
+    // Tracks with less than two places go too. Both lots go at once, and the tracks the others name (the vehicle a person sat in,
+    // the entity an effect was on) are put right after. Until build 69 the first lot went first and only then were the numbers put
+    // right: every track after it kept a number too high by the lot's count, and in a clip of 2026-12-23 all 114 "in vehicle" keys
+    // named another vehicle (a woman was put into a parked car 79 m away, and back by the placing: she vanished from her car, which
+    // drove off by itself).
+    auto kept = [](const Track& t) { return !(t.type == 0 && !t.player && t.pose.times.empty()) && t.x.size() >= 2; };
+    std::vector<int32_t> went(c->tracks.size(), -1);  // where each track went: the tracks others name are put right
+    for (size_t i = 0, k = 0; i < c->tracks.size(); i++)
+        if (kept(c->tracks[i])) went[i] = (int32_t)k++;
+    c->tracks.erase(std::remove_if(c->tracks.begin(), c->tracks.end(), [&](const Track& t) { return !kept(t); }), c->tracks.end());
     auto put = [&](int32_t& track) { track = track >= 0 && track < (int32_t)went.size() ? went[track] : -1; };
     for (auto& t : c->tracks)
         for (auto& s : t.states) put(s.vehicle);  // the vehicle a person sat in
