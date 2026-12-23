@@ -888,3 +888,55 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   [track]`: three seconds, a line a tick for the stand-in nearest the camera (its entity's place, the first posed bone's place in the
   skeleton, local and object), and a line a write of the recording into a frame of it with the call that posed it. `jrate` passes over
   the twin stamps and says them. Nothing of build 72 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 72): `pose_copies 0` changed nothing: the jerks stay.** So the scratch copies (`4DA5670` and its
+  kin) never reach the picture; the hypothesis of build 72 is void. The pictures of that session, and the clip (person 8, a woman on the step
+  by a garage; `C:\Users\kreux\AppData\Local\Temp\opencode\root8.py` reads a track's root bone):
+  - sitting on the step (0 to 7 s, and 21 s to the kick): her body sunk by about the step's height: the pelvis in the step, the legs below the
+    lower pavement. The recording: the origin at the standing height (29.668) and the root of her pose 0.82 m below it (on the step's top),
+    turned 23 degrees about x; her feet on the lower pavement.
+  - the frame after the kick: only her head above the ground (the body 0.8 m too low), then lying right, and from 41.2 s on (the ragdoll over)
+    lying a little under the kerb. The recording: in the frame the ragdoll starts the origin drops 0.73 m in one key (37.473: 29.668, 37.506:
+    28.941) while the pose key of the same time still has the old root (-0.816): **a hole of the capture** (the skeleton of that frame was the
+    ragdoll's, not the animation's; the pose key follows one key later). Lying in the ragdoll: the origin on the ground (28.85) with the root at
+    it. From 41.0 s: the origin back at 29.668 and the root 0.877 below it, turned 84 degrees (lying), which is when she is a little sunk.
+  - So the body is right when its root is at its origin, and sunk when the root of the pose is far below it. The mod writes the root's place as
+    any bone's (no rule of its own), and places the entity by the matrix without an offset: what sinks her is done after the mod's tick.
+  - `jjerk` of the session before (build 72) caught person 4, seated by the game (replays 0): the entity 12 cm off the recorded place for 0.27 s
+    and back. The recording did not move (the car stood): the note of the day before, "the game moves the seated body after the car", was wrong.
+- **The thought (build 73): the leg IK of the engine.** It plants the feet where it probes the ground and moves the pelvis to let them reach; it
+  runs for a person within 60 m of the viewer at LOD 0 to 1, not in a vehicle and not in a ragdoll (the gating, below). A person recorded had it
+  switched off by its task (sitting on a step); the stand-in has no task, and the IK goes on over the recorded pose: the sitting woman sunk by
+  the step (the pelvis lowered that the feet reached the lower pavement), a lying one a little, every quick motion of the legs fought. Why the
+  player is smooth is not known.
+  - Natives: `SET_PED_LEG_IK_MODE` (`0x900601423C690A47`, ped and a mode; handler `0x4BD9740`, core `0x4BE0C50`): the person's IK component
+    (by the id at +0x9C, `0x531DDB0`) gets `(dword +0x648 & ~3) | mode` for a mode under 4. `SET_PED_CAN_ARM_IK` (`0xEC4B37BE93C4B292`),
+    `SET_PED_CAN_HEAD_IK` (`0xD3AACF233EE3E7F6`), `FORCE_INSTANT_LEG_IK_SETUP` (`0x0592F83B12C38952`: `| 0x20` into byte +0x5A8).
+    `tools\native_handler.py <hash>...` finds a native's handler as the mod binds them (the `cmp dword [rcx+10h],0 / js -> mov r64, id` of
+    every function of .pdata).
+  - `+0x648` is the component's **state** (0 off, 1 to 3 at work; the getter `0xA7C270`), moved by the component's own update (`0x18D860`,
+    through `0x191E10`, which tells an object of a change): 0 to 1 when `0603290(..)` or a byte says so and `0x191E60()` does not forbid; 1 to
+    3 and 3 to 0 by weights; 1 to 2 by `+0x654` and `+0x200`. `+0x5A8` are its flags: bit 0 stops the gating too, and **tasks set it while
+    they run** (`0x360E020`: the component by the id, `byte +0x5A8 |= 1`; `0x11B29E0` the same): the engine's own "no IK while this task
+    lasts".
+  - The gating, two variants: `0x316100` (called from `0x315ED0`, `0x3400A00`) and `0x51D3360` (from `0x315FD0`, `0x3400A00`, `0x2020A80`):
+    `if (flags & 1 || (state & 3) == 0) stop`; then the components by the id (`0x4FA1860`, `0x4DA28F0`, `0x4EF6280`, `0x4E63D10`, `0x4DD1230`,
+    `0x50ED6C0`...), the LOD by the getter `0x4F97B70` (above 1: stop), the distance to the viewer (`0x4F2B0E0`) against 3552 squared
+    (59.6 m: farther, stop).
+  - Redemption Editor's `docs/research/peds-puppets.md` names a jerk of its own, `POSE_JERK causes=not_written`: the engine skipped the
+    puppet's animation update in a frame, and the replay's pose was not written. Its remedies: a LOD multiplier and always-prerender;
+    FORCE_PED_AI_AND_ANIMATION_UPDATE on a tick that finds no write; and the script thread writing the published pose into the skeleton
+    every tick for a while after a skipped one (ApplyOverrideNow). A road to take if the IK is not the whole of it.
+- **Build 73:**
+  - `jcatch` (on by itself for 120 s as a clip comes on stage with diagnostics on; `jcatch [seconds]`): each tick every stand-in on foot that
+    replays within 35 m of the camera is looked at: where the engine left the entity against where the mod put it the tick before (read
+    before the placing), and how far the local transforms in its skeleton are from the recording (a guarded copy of the entries and of
+    their table; against the slot's sample and the one of the tick before, the smaller: `pose::snapshot`, `pose::deviation`). A body 6 cm off
+    its place or its root, or a bone 8 cm or 12 degrees off, is said of with its last twelve ticks and its IK component's state and flags
+    (3 s apart at the least, 48 times at most); every two seconds one line of how many are off, with the player's own numbers for a measure
+    of the comparison itself.
+  - `aik 0`: `SET_PED_LEG_IK_MODE 0` and arm and head IK off for the stand-ins, told again every tick (the engine may put its state back);
+    `aik 2`: the same and bit 0 of the component's flags set by hand every tick; `aik 1`: on again (`actor_no_ik` in the config). Off by
+    default: an experiment.
+  - `actor_ragdoll=0` in the user's config.ini (the experiment of build 44 gave nothing, and after the kick the game could throw the stand-in
+    down by physics under the recorded pose). Nothing of build 73 seen in game yet.

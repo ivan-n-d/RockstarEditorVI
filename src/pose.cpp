@@ -563,6 +563,81 @@ void jerkBegin(uintptr_t skel, double seconds) {
 bool jerkOn() { return nowSec() <= jerkUntil.load(std::memory_order_relaxed); }
 uint32_t jerkSaid() { return jerkWrites.load(std::memory_order_relaxed); }
 bool replaying(int slot) { return slot >= 0 && slot < kSlots && g_slots[slot].replay.load(std::memory_order_acquire); }
+// ---- jcatch: the skeleton of a body against the recording ------------------------------------------------------------------
+// A copy of the local transforms of a skeleton's entries (0x30 bytes a bone: its turn, its place, its scale) and of its table
+// "bone -> entry", taken under a guard on the tick thread: the array a skeleton's bones are in moves over a ring of buffers from
+// frame to frame, and at the tick it holds what the frame before drew.
+static std::vector<uint8_t> g_snap;  // posed * 0x30 bytes of the entries, then posed * 2 bytes of the table
+bool snapshot(uintptr_t st) {
+    g_snap.clear();
+    __try {
+        uint32_t groups = game::rd<uint32_t>(st + 0x14), posed = game::rd<uint32_t>(st + 0x1D8);
+        uintptr_t arr = game::rd<uintptr_t>(st);
+        if (!arr || !groups || groups > 54 || !posed || posed > 8192) return false;
+        g_snap.resize((size_t)posed * 0x32);
+        memcpy(g_snap.data(), (const void*)arr, (size_t)posed * 0x30);
+        memcpy(g_snap.data() + (size_t)posed * 0x30, (const void*)(arr + (uintptr_t)posed * 0x60 + 0x30), (size_t)posed * 2);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_snap.clear(); return false; }
+}
+// How far the bones of the snapshot are from the recording as the slot holds it (the sample of the tick, what the pose job writes)
+// and from the sample of the tick before (what it wrote for the frame that was drawn): the smaller of the two, a bone. The bones
+// of the body's own group go by index, as the write does. The worst bone by place and by turn, the four farthest, the root's own.
+static float turnOf(const Quat& a, const Quat& b) {
+    float n = std::sqrt((a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w) * (b.x * b.x + b.y * b.y + b.z * b.z + b.w * b.w));
+    if (!(n > 0.f)) return 0.f;
+    float d = std::min(1.f, std::abs((a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) / n));
+    return (float)(2.0 * std::acos(d) * 57.295779513);
+}
+bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
+    d = {};
+    if (slot < 0 || slot >= kSlots || g_snap.size() < 0x32) return false;
+    Slot& s = g_slots[slot];
+    if (!s.replay.load(std::memory_order_acquire) || !s.groups || !s.pg[0]) return false;
+    uint32_t posed = (uint32_t)(g_snap.size() / 0x32);
+    const uint8_t* entries = g_snap.data();
+    const int16_t* slots = (const int16_t*)(g_snap.data() + (size_t)posed * 0x30);
+    AcquireSRWLockShared(&s.lock);
+    const Frame& f = s.frame;
+    if (!s.replay.load(std::memory_order_relaxed) || f.bones.empty() || f.layout.groups.empty()) { ReleaseSRWLockShared(&s.lock); return false; }
+    uint32_t take = std::min({s.pg[0], (uint32_t)f.layout.groups[0], (uint32_t)f.bones.size(), posed});
+    for (uint32_t i = 0; i < take; i++) {
+        if (slots[i] < 0) continue;
+        const Bone& o = f.bones[i];
+        const Bone* b2 = before && i < before->size() ? &(*before)[i] : nullptr;
+        const float* e = (const float*)(entries + (size_t)(uint32_t)slots[i] * 0x30);
+        if (!std::isfinite(e[0]) || !std::isfinite(e[3]) || !std::isfinite(e[4]) || !std::isfinite(e[6])) continue;
+        bool counted = false;
+        if (o.ps == kValue || (b2 && b2->ps == kValue)) {
+            counted = true;
+            V3 at{e[4], e[5], e[6]};
+            float dp = 1e9f;
+            if (o.ps == kValue) dp = length(at - o.p);
+            if (b2 && b2->ps == kValue) dp = std::min(dp, length(at - b2->p));
+            if (dp > d.dp) { d.dp = dp; d.boneP = i; }
+            if (dp > 0.02f)
+                for (int k = 0; k < 4; k++)
+                    if (dp > d.topD[k]) {
+                        for (int m = 3; m > k; m--) { d.top[m] = d.top[m - 1]; d.topD[m] = d.topD[m - 1]; }
+                        d.top[k] = i;
+                        d.topD[k] = dp;
+                        break;
+                    }
+            if (i == 0 && o.ps == kValue) { d.rootOff = length(at - o.p); memcpy(d.root, e, 28); d.rootHas = true; }
+        }
+        if (o.qs == kValue || (b2 && b2->qs == kValue)) {
+            counted = true;
+            Quat q{e[0], e[1], e[2], e[3]};
+            float dq = 1e9f;
+            if (o.qs == kValue) dq = turnOf(q, o.q);
+            if (b2 && b2->qs == kValue) dq = std::min(dq, turnOf(q, b2->q));
+            if (dq > d.dq) { d.dq = dq; d.boneQ = i; }
+        }
+        d.compared += counted;
+    }
+    ReleaseSRWLockShared(&s.lock);
+    return d.compared > 0;
+}
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
     return role >= 0 && role < 5 ? names[role] : "?";
@@ -983,7 +1058,6 @@ static uintptr_t hkPoseJob2(uintptr_t job) {
 }
 static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
     calls.fetch_add(1, std::memory_order_relaxed);
-    t_poseCaller = jerkUntil.load(std::memory_order_relaxed) > 0 ? (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base) : 0;
     t_poseCaller = jerkUntil.load(std::memory_order_relaxed) > 0 ? (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base) : 0;
     if (g_top.load(std::memory_order_relaxed)) {
         Slot* s = find(st);

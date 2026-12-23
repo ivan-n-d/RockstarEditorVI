@@ -38,7 +38,9 @@ bool settled(); // everything of the shown clip is in the world
 std::string status();
 void afterTick();  // also while closed: the player's landing after leave()
 bool letGo();     // that landing by hand, should the game have kept the player after the editor (dev)
-bool jerkLook(double seconds, int track);  // the dev command "jjerk": the stand-in nearest the camera (or that track's) is looked at for that long
+bool jerkLook(double seconds, int track);
+void ikOnStage(int how);       // the dev command "aik": 1 the IK of the people on stage as the game has it, 0 off by the native, 2 off with the task's flag besides
+void catchArm(double seconds);  // the dev command "jcatch": the catcher of what the engine does to the bodies, on for that long  // the dev command "jjerk": the stand-in nearest the camera (or that track's) is looked at for that long
 void rehold();      // how the actors are held (frozen, collision), as the settings say now, told to those on stage (dev)
 int brainsStopped();              // the dev command "brains"
 void holdOption(int what, int on);  // the dev commands arag (0), atask (1), ainv (2)

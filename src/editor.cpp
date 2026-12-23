@@ -151,6 +151,8 @@ static void command(const std::string& line) {
     else if (c == "brains") { logf("the brains of the people on stage: %d times stopped since the editor opened", scene::brainsStopped()); }
     else if (c == "aplace") { int on = 0; i >> on; g_cfg.actorPlace = on != 0; logf("the people of the clip placed by the recording: %s", on ? "when they move, and once in half a second when they stand" : "no more"); }
     else if (c == "arag") { int on = 0; i >> on; scene::holdOption(0, on); }
+    else if (c == "aik") { int how = 0; i >> how; scene::ikOnStage(how == 2 ? 2 : how != 0 ? 1 : 0); }
+    else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }
     else if (c == "kdef") { int on = 0; i >> on; g_cfg.keepDefault = on != 0; logf("the bones the animation of the recording left alone: %s", on ? "left to the engine" : "made unset as recorded"); }

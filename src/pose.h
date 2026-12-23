@@ -56,6 +56,20 @@ void jerkBegin(uintptr_t skel, double seconds);  // the dev command "jjerk": the
 bool jerkOn();                               // jjerk goes on
 uint32_t jerkSaid();                         // jjerk: how many writes were said
 bool replaying(int slot);                    // the slot replays now (jjerk's line)
+struct Diff {  // jcatch: the skeleton of a body against the recording
+    uint32_t compared = 0;      // bones with a recorded value
+    uint32_t boneP = 0;         // the bone farthest by place
+    float dp = 0;               // metres
+    uint32_t boneQ = 0;         // the bone most turned
+    float dq = 0;               // degrees
+    float rootOff = 0;          // the root's place against the recording's, metres
+    bool rootHas = false;       // the root has a recorded place
+    float root[7] = {};         // the root's turn and place as the skeleton has them
+    uint32_t top[4] = {};       // the four bones farthest by place
+    float topD[4] = {};
+};
+bool snapshot(uintptr_t st);               // jcatch: a copy of the local transforms of a skeleton's entries, and of its table; read on the tick thread
+bool deviation(int slot, const std::vector<Bone>* before, Diff& d);  // jcatch: the snapshot against the slot's sample (and the sample of the tick before, if given)
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
 extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged
