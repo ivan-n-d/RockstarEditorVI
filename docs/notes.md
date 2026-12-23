@@ -1079,3 +1079,42 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   The dev commands `ocol 0|1`, `rpi 0|1`; `collide [seconds]`: HAS_ENTITY_COLLIDED_WITH_ANYTHING on every person on stage within
   40 m, a tick each; `skel [track]`: the bones of a body with their parents, the length of each rest place and the hash of each
   name. IS_PED_IN_WRITHE is not asked. Nothing of build 76 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 76): nothing changed.** The player's leg still "pushes" the woman under the ground;
+  a man getting into a car was thrown off it for a frame and returned; and **after the editor the player fell through the ground**: the
+  complete collision native's return does not give the player his ground back. `SET_ENTITY_COMPLETELY_DISABLE_COLLISION` is out since
+  build 77: **not to be put on the player again as it was** (the restore in `loose()` is not enough).
+- **`collide` (5 s twice): 28 of 1303 ticks found the player and person 33 colliding (at a seek, 23.88 to 23.91 s again and again),
+  then 0 of 1128** with the complete native on. So no pair of a body with anything is formed, and the picture was the same: the
+  "push under the leg" is not a collision.
+- **What the "push under the leg" is (the clip of 02:45, person 33, `kick.py` in the Temp folder):** she sits still for 22.5 s; at
+  23.71 s the player is 1.06 m from her and **the game drops her origin by 0.72 m in one frame** (29.668 to 28.944): the ragdoll
+  begins as the kick lands. Between the place keys around it there are 66 ms, not 33: build 75 left that key out, so the place goes
+  on over two frames and the body stands half-way down (0.36 m) for one frame: "sunk to the chest as the leg touches her" (the
+  picture of build 76; with 72 the head alone was above ground: 0.73 m for one frame). At 24.34 s the origin jumps up again by 0.78
+  (the ragdoll over: a gap of 67 ms too), at 29.80 down (36 ms, a consistent key), at 32.80 up (33 ms). The same in the other new
+  clips: person 111 of 02:46 (52.01 down, 52.27 up), person 127 (53.84, 54.27, 54.91, 57.54), persons 2 and 3 of 02:51.
+- **Build 77:** the place key of that frame is held where the body was (it goes on over the next frame, with the pose): at the
+  capture (a person on foot whose origin did not go up or down in the fifth of a second before: a body thrown upward has its origin
+  jump 0.4 to 0.9 m a frame with a pose that stands still, and builds 75 and 76 left keys out of persons 20 and 109 that way), and
+  at the load: such a key held where the body was (`held`), and where 75 and 76 left one out (a gap of 66 ms with the pose still
+  the old one a frame on and new at the end) a held key put in (`filled`). `rebase_sim.py` runs the rule over the clips: 1 held in
+  the old one, 2, 5 and 3 filled in the new ones, nobody else.
+- **A body is seated when the recording has it at its seat (build 77):** the picture of the man thrown off the car for a frame: he
+  sat in the air beside the car, in the game's seated pose, while the recording still had him on his way from the door (the state
+  is asked five times a second, the place moves for a second). `seat()` waits now until a quarter of a second ahead the recording
+  has the body within 12 cm of where it is, unless the vehicle moves.
+- **`skel` (person 33 of the clip of 02:51, a body of 920 bones):** the bones of the legs come first with their helpers, then the
+  spine, the arms, the hands with their fingers. By the names the image itself keeps (their joaat is the hash in a bone's record:
+  `names.joaat`): `SKEL_PELVIS` = `8133DE19` is bone 1 (the root, 0, above it), `SKEL_L_FOOT` = `3EC3BB37` bone 4, `SKEL_R_FOOT`
+  = `AFCE3373` bone 40, `SKEL_L_HAND` = `A49BBD43` bone 117, `SKEL_R_HAND` = `B35ABA83` bone 342. So: 0 root, 1 pelvis, 2 to 4 the
+  left thigh (0.11), calf (0.42), foot (0.42), 5 to 37 its helpers (toes: a bone with five children of 0.07 to 0.15; rolls and
+  cloth of the leg), 38 to 74 the same on the right; 75 to 105 the trunk's helpers; 106 to 113 the spine (0.06 to 0.10 a bone),
+  114 the left shoulder, 115 the upper arm (0.13), 116 the forearm (0.27), 117 the hand (0.26 from it), 118 to 163 its fingers and
+  helpers; 339 to 342 the same on the right. **So the chains never captured in small bodies (10 to 20 and 26 to 36) are the
+  helpers of the legs, led by simulation: the fingers are captured.** The note of build 75 ("the fingers, by their place after the
+  hands") is void.
+- **The catcher's measure had a fault in 75 and 76:** a bone with a turn and no recorded place gave 1e9 as the farthest, and every
+  body was said off every tick (the dumps of 76 are full of "1000000000.000 off"). Mended in 77.
+- **The off bones of small bodies (40 to 48, 54 to 66, 74 to 96) are not named yet:** the dump is of a big one. `skel` without a
+  number takes the nearest stand-in on foot with at most 150 bones since 77.

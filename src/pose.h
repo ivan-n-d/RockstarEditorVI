@@ -74,6 +74,7 @@ struct Diff {  // the skeleton of a body against the recording (jcatch; what a c
 bool snapshot(uintptr_t st);               // jcatch: a copy of the local transforms of a skeleton's entries, and of its table; read on the tick thread
 bool deviation(int slot, const std::vector<Bone>* before, Diff& d);  // jcatch: the snapshot against the slot's sample (and the sample of the tick before, if given)
 void skeletonDump(uintptr_t st);               // the dev command "skel": the bones of a skeleton, their parents, the hash of each name
+uint32_t bonesOf(int slot);                  // all the bones of a slot's skeleton, 0 when none
 bool afterCapture(int slot, const Frame& f, Diff& d);  // a recording: the frame just captured against its skeleton as it stands at the tick (what the capture does not hold)
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker

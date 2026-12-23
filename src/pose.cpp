@@ -602,6 +602,8 @@ static void diffOne(const float* e, uint32_t i, const Bone* a, const Bone* b, Di
     if (b && b->qs == kValue) dq = std::min(dq, turnOf(Quat{e[0], e[1], e[2], e[3]}, b->q));
     if (dp > 1e8f && dq > 1e8f) return;
     d.compared++;
+    if (dp > 1e8f) dp = 0.f;  // no recorded place for the bone: not a measure (until build 76 this gave 1e9 as the farthest)
+    if (dq > 1e8f) dq = 0.f;
     if (dp > d.dp) { d.dp = dp; d.boneP = i; }
     if (dp > 0.02f)
         for (int k = 0; k < 4; k++)
@@ -613,11 +615,12 @@ static void diffOne(const float* e, uint32_t i, const Bone* a, const Bone* b, Di
             }
     if (i == 0 && a && a->ps == kValue) { d.rootOff = length(at - a->p); memcpy(d.root, e, 28); d.rootHas = true; }
     if (dq > d.dq) { d.dq = dq; d.boneQ = i; }
-    if ((dp < 1e8f && dp > 0.05f) || (dq < 1e8f && dq > 20.f)) {
-        if (d.offN < 24) { d.off[d.offN] = i; d.offP[d.offN] = dp < 1e8f ? dp : -1.f; d.offQ[d.offN] = dq < 1e8f ? dq : -1.f; }
+    if (dp > 0.05f || dq > 20.f) {  // off: moved more than 5 cm or turned more than 20 degrees
+        if (d.offN < 24) { d.off[d.offN] = i; d.offP[d.offN] = dp; d.offQ[d.offN] = dq; }
         d.offN++;
     }
 }
+uint32_t bonesOf(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].bones : 0; }
 bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
     d = {};
     if (slot < 0 || slot >= kSlots || g_snap.size() < 0x34) return false;

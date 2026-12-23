@@ -167,8 +167,6 @@ static void command(const std::string& line) {
         i >> track;
         if (scene::skeletonLook(track) < 0) logf("skel: no such body on stage");
     }
-    else if (c == "ocol") { int on = 0; i >> on; g_cfg.actorNoContact = on != 0; scene::rehold(); logf("the collision of the actors beyond SET_ENTITY_COLLISION: %s (ocol)", on ? "off, by SET_ENTITY_COMPLETELY_DISABLE_COLLISION" : "left as SET_ENTITY_COLLISION alone has it"); }
-    else if (c == "rpi") { int on = 0; i >> on; scene::impactOnStage(on != 0); logf("the ragdoll of the people on stage from the player's impact: %s (rpi)", on ? "off" : "allowed again"); }
     else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }

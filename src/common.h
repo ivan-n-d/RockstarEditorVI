@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 76";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 77";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -96,11 +96,6 @@ struct Config {
     bool actorInert = true;          // the brains of the people on stage are stopped: their tasks cleared as they are taken, and at once when one of them begins to walk, run, shoot or fight (a woman the player had beaten in the clip shot at him in the editor, 2026-12-23)
     bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
     bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)
-    bool actorNoContact = true;    // a stand-in collides with nothing at all: SET_ENTITY_COMPLETELY_DISABLE_COLLISION beside SET_ENTITY_COLLISION. The plain one leaves
-                                   // the physical shape of a person: the player's foot pushed a stand-in lying on the ground under it and let it come back when
-                                   // the foot left (the user, 2026-12-24), as Redemption Editor's puppets are kept from the engine's physics (its
-                                   // docs/research/peds-puppets.md). The dev command ocol
-    bool actorNoImpact = true;     // a stand-in does not ragdoll from the player's impact (SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT 0). The dev command rpi
     bool actorTasks = false;        // ... and their tasks are not cleared and their events not blocked (as there)
     bool actorInvincible = true;    // ... and they are invincible
     bool sweepAll = true;          // the sweep takes every vehicle and person of the street within its reach, whatever kind of population they name (only the clip's, the player's and what he sits in stay)

@@ -151,7 +151,6 @@ static bool alive(const Actor& a) { uint32_t s; return a.ptr && slotOf(a.pool, a
 static void held(Ent h) {
     call(N::FREEZE_ENTITY, h, g_cfg.actorFreeze);  // said both ways: "not frozen" once only left out the freezing, and what was frozen stayed so (the dev command afreeze 0 did nothing: 2026-12-22)
     call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
-    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, g_cfg.actorNoContact && !g_cfg.actorCollision, false);  // and the physical shape of a person with it (said both ways)
 }
 void rehold() {
     int n = 0;
@@ -268,19 +267,19 @@ static void collideSummary() {
     if (now < g_collideUntil.load(std::memory_order_relaxed)) g_collideOn = true;
     else if (g_collideOn) {
         g_collideOn = false;
-        logf("collide: over: %u ticks of looking, %u found a person colliding with something; %u people did (the collision of a stand-in %s, the ragdoll from the player's impact %s)",
-             g_collideLooked, g_collideTicks, g_collideBodies, g_cfg.actorNoContact ? "off by the complete native" : "left to SET_ENTITY_COLLISION alone", g_cfg.actorNoImpact ? "off" : "on");
+        logf("collide: over: %u ticks of looking, %u found a person colliding with something; %u people did", g_collideLooked, g_collideTicks, g_collideBodies);
         g_collideLooked = g_collideBodies = 0;
     }
 }
-// The dev command "skel": the bones of the person nearest the camera (a stand-in, or that track's), as the engine keeps them
+// The dev command "skel": the bones of a person on stage as the engine keeps them: that track's, or the stand-in on foot nearest
+// the camera whose body is a small one (150 bones at the most: the street's people, 95 to 131 bones, whose bones go off).
 int skeletonLook(int track) {
     float best = 1e9f;
     V3 cam = cameraPos();
     Actor* chosen = nullptr;
     for (auto& a : g_actors) {
         if (!a.ptr || a.pool != Pool::Ped) continue;
-        if (track >= 0 ? a.track != track : g_clip->tracks[a.track].player) continue;
+        if (track >= 0 ? a.track != track : g_clip->tracks[a.track].player || a.seated || pose::bonesOf(a.pose) == 0 || pose::bonesOf(a.pose) > 150) continue;
         V3 at;
         Quat q;
         transformOf(a.ptr, at, q);
@@ -288,16 +287,9 @@ int skeletonLook(int track) {
         if (d < best) { best = d; chosen = &a; }
     }
     if (!chosen) return -1;
-    logf("skel: person %d (%s)", chosen->track, g_clip->tracks[chosen->track].player ? "the player" : "a stand-in");
+    logf("skel: person %d (%s), %u bones in its skeleton", chosen->track, g_clip->tracks[chosen->track].player ? "the player" : "a stand-in", pose::bonesOf(chosen->pose));
     pose::skeletonDump(skeletonOf(chosen->ptr));
     return (int)chosen->track;
-}
-// The dev command "rpi": whether the people on stage may ragdoll from the player's impact
-void impactOnStage(bool noImpact) {
-    g_cfg.actorNoImpact = noImpact;
-    if (!nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) return;
-    for (auto& a : g_actors)
-        if (a.ptr && alive(a) && a.pool == Pool::Ped) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, handleOf(a.ptr), !noImpact);
 }
 // The dev command "jsync": the timeline of one body for that long: every tick of the mod (the clip time, the place), every pose
 // job of it and every time the engine asks where its bones are (the sample of the recording each read, the engine's frame number),
@@ -456,7 +448,6 @@ static void hold(Actor& a) {  // the game's own hands off
             call(N::BLOCK_EVENTS, h, true);
         }
         call(N::CAN_RAGDOLL, h, g_cfg.actorRagdoll);
-        if (g_cfg.actorNoImpact && nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, false);
         if (g_cfg.actorNoIdle) noIdleOf(h);  // no animation of its own: a puppet of Redemption Editor has none
     }
     call(N::SET_ENTITY_INVINCIBLE, h, g_cfg.actorInvincible);
@@ -473,10 +464,9 @@ static void loose(Ent h, bool ped) {
     // game (2026-12-22, the third step of the landing), while collision on with the second flag and then one "unfrozen" left him frozen.
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_COLLISION, h, true, false, false);
-    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, false, false);
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_INVINCIBLE, h, false);
-    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); if (nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, true); }
+    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); }
 }
 static void let(Actor& a) {
     bool open = false;  // a door the replay left open: shut again before the vehicle is given back
@@ -623,6 +613,15 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
         }
     }
     if (a.seatKey != k->t) { a.seatKey = k->t; a.seatTries = 0; a.seatSaid2 = -1.f; }  // another piece of the recording: the seat as recorded again
+    {  // Not before the recording has the body at its seat: a quarter of a second ahead the recording has it 12 cm elsewhere yet (on its way
+       // from the door), and the body stays on foot, posed by the recording. Seated sooner it sat in the air beside the car for a frame (the
+       // user, 2026-12-24). A vehicle the recording has moving takes it at once.
+        V3 ahead, carNow, carAhead;
+        Quat z;
+        const Track& car = g_clip->tracks[k->vehicle];
+        bool moving = car.at(t, carNow, z) && car.at(t + 0.25f, carAhead, z) && length(carAhead - carNow) > 0.05f;
+        if (!moving && tr.at(t + 0.25f, ahead, z) && length(ahead - p) > 0.12f) return false;
+    }
     double now = nowSec();
     if (now < a.seatAt) return false;
     // The seat as recorded, and no other: asked for six times over three seconds (the game needs a moment after a body was taken

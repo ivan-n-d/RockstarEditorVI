@@ -546,14 +546,20 @@ void tick() {
                 // The first frame of a ragdoll: the engine puts the origin of the body on the ground after the pose of that frame was
                 // made, so the place is the new one and the pose the old (the body went under the ground for a frame in game,
                 // 2026-12-24). Where the origin jumps up or down by a third of a metre in a frame while the root of the pose stands
-                // still, that place key is left out: the place goes on to the next key over two frames, with the pose.
-                if (l.pool == Pool::Ped && t.x.size() >= 2 && !g_frame.bones.empty() && g_frame.bones[0].ps == pose::kValue) {
+                // still, the place is held where it was for that frame: it goes on over the next one, with the pose. (Left out in builds 75 and
+                // 76, the place went on over two frames and the body stood half-way down for a frame.) A person in a vehicle is not
+                // looked at: one in a fast-climbing one has its origin jump a frame at a time with a pose that stands still.
+                if (l.pool == Pool::Ped && t.x.size() >= 2 && !g_frame.bones.empty() && g_frame.bones[0].ps == pose::kValue && (t.states.empty() || t.states.back().state != kInVehicle)) {
                     const XKey& now = t.x.back();
                     const XKey& was = t.x[t.x.size() - 2];
                     float dz = now.p.z - was.p.z, way = length(now.p - was.p);
-                    if (std::abs(dz) > 0.3f && std::abs(dz) >= 0.8f * way && l.rootHas && l.rootAt.ps == pose::kValue && length(g_frame.bones[0].p - l.rootAt.p) < 0.01f) {
-                        t.x.pop_back();
-                        if (!l.rebased++) logf("person %d: its origin jumped %+.2f m in a frame while its pose stood still (a ragdoll's first frame): that place key left out", l.track, (double)dz);
+                    bool wasStill = true;  // and it did not go up or down in the fifth of a second before: a body thrown or climbing has its origin jump a frame at a time
+                    for (size_t j = t.x.size() - 2; j-- > 0 && t.x[j].t >= now.t - 0.2f;)
+                        if (std::abs(t.x[j].p.z - was.p.z) > 0.10f) { wasStill = false; break; }
+                    if (wasStill && std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way && l.rootHas && l.rootAt.ps == pose::kValue && length(g_frame.bones[0].p - l.rootAt.p) < 0.01f) {
+                        t.x.back().p = was.p;
+                        t.x.back().q = was.q;
+                        if (!l.rebased++) logf("person %d: its origin jumped %+.2f m in a frame while its pose stood still (a ragdoll's first frame): held where it was for that frame", l.track, (double)dz);
                     }
                 }
                 l.rootHas = true;

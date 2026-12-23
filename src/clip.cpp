@@ -301,27 +301,50 @@ static bool open(In& i, const std::filesystem::path& p) {
     i.f.open(p, std::ios::binary);
     return !ec && i.f;
 }
-// The first frame of a ragdoll in clips recorded before build 75: the origin of a person jumps down (or, at the end of one, up) by
-// a third of a metre in a frame while the root of its pose stands still: the place key of that frame is left out, as the recorder
-// leaves it out now (said where it is made).
+// The first frame of a ragdoll in clips recorded before build 77: the engine puts the origin of a person on the ground (and, when
+// the ragdoll is over, back to its standing height) after the pose of that frame was made, so the place is the new one and the pose
+// the old. The place of that key is held where the body was: it goes on over the next frame, with the pose. And builds 75 and 76
+// left that key out instead: the place went on over two frames, and the body stood half-way down for one (the user, 2026-12-24:
+// "sunk to the chest as the player's leg touches her"): a held key is put in where such a gap is.
 static void repairRebase(Clip& c) {
-    uint32_t left = 0;
+    uint32_t held = 0, filled = 0;
     std::vector<pose::Bone> a, b;
+    std::vector<float> gaps;
     for (auto& t : c.tracks) {
         if (t.type != 0 || t.x.size() < 2 || t.pose.times.empty()) continue;
+        gaps.clear();  // the place's own step: the smallest of its intervals, a dropped frame apart
+        for (size_t i = 1; i < t.x.size(); i++) {
+            float g = t.x[i].t - t.x[i - 1].t;
+            if (g > 0.016f && g < 0.2f) gaps.push_back(g);
+        }
+        std::sort(gaps.begin(), gaps.end());
+        float step = gaps.empty() ? 0.033f : gaps[gaps.size() / 10];
         for (size_t i = 1; i < t.x.size();) {
-            const XKey& k = t.x[i], &p = t.x[i - 1];
+            const XKey k = t.x[i], p = t.x[i - 1];
             float dz = k.p.z - p.p.z, way = length(k.p - p.p);
-            if (std::abs(dz) > 0.3f && std::abs(dz) >= 0.8f * way && t.pose.sample(p.t, a) && t.pose.sample(k.t, b) && !a.empty() && !b.empty() && a[0].ps == pose::kValue && b[0].ps == pose::kValue &&
-                length(a[0].p - b[0].p) < 0.01f) {
-                t.x.erase(t.x.begin() + (std::ptrdiff_t)i);
-                left++;
+            if (!(std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way) || !t.pose.sample(p.t, a) || a.empty() || a[0].ps != pose::kValue) { i++; continue; }
+            auto was = std::lower_bound(t.x.begin(), t.x.begin() + (std::ptrdiff_t)(i - 1), p.t - 0.2f, [](const XKey& key, float v) { return key.t < v; });
+            if (was != t.x.begin() + (std::ptrdiff_t)(i - 1) && std::abs(was->p.z - p.p.z) > 0.10f) { i++; continue; }  // up or down in the fifth of a second before: thrown or climbing, not a body put on the ground
+            bool stale = t.pose.sample(k.t, b) && !b.empty() && b[0].ps == pose::kValue && length(a[0].p - b[0].p) < 0.01f;
+            if (stale) {  // the place is the new one and the pose the old
+                t.x[i].p = p.p;
+                t.x[i].q = p.q;
+                held++;
+                i++;
+                continue;
+            }
+            if (k.t - p.t > 1.5f * step && k.t - p.t < 1.f && t.pose.sample(p.t + step, b) && !b.empty() && b[0].ps == pose::kValue && length(a[0].p - b[0].p) < 0.01f) {
+                XKey h = p;  // the gap of builds 75 and 76: the pose still the old one a frame on, new at the end of the gap
+                h.t = p.t + step;
+                t.x.insert(t.x.begin() + (std::ptrdiff_t)i, h);
+                filled++;
+                i += 2;
                 continue;
             }
             i++;
         }
     }
-    if (left) logf("%u place keys left out at the load: the origin of a body jumped in a frame while its pose stood still (the first frame of a ragdoll, recorded before build 75)", left);
+    if (held || filled) logf("the first frame of a ragdoll mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled", held, filled);
 }
 // A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
