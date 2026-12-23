@@ -752,3 +752,23 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
 - **Git (the user's word, 2026-12-23):** every build from 65 on is committed and pushed to his fork, `git@github.com:ivan-n-d/
   RockstarEditorVI.git` (the remote `fork`, the branch `main`; the key `id_github` in his `.ssh`); the work before it, never committed
   by him, went as one commit. `origin` (the author's) is not touched, and nothing is pushed with a force.
+
+- **Seen in game by the user (2026-12-23, build 65): `animlod 1` took the game down at once.** larp's report: a read of 0x18 at `0x4E4D263`
+  (from `0x4E4D042`, `0x4E4CE77`, `0x4E4CD31`, `0x2BA8BA7`, `0x556DF43`, the job `0x48B47C0` at `+0x34`, the job runner): with the
+  animation object at detail 0 the engine runs that job for the body, and it goes through a list of the body's in which a place is left
+  empty (`*entry == 0`). A body's way to that detail is the engine's own, with what it loads for it: the test is out (66).
+- **`jslots` of that run: all the 53 bodies with pose jobs go by detail 3 in their animation object** (the first count's time was
+  wrong: its "passes a second" is to be halved or less; right since 66).
+- **The watchdog of 65 said 95 skeletons** (its limit: two a second). One and the same word, 0xFA82E6FB, in bone 562 of five bodies
+  (its name 0xE6F7F08E) and 0xFB61FBB5 in bone 614 of another: the engine's own, no place. And others that are places: 42.5 m in bone
+  170 of slot 7 (0x8D54EDE4), 86.9 in bone 167 of slot 18 (0x4601793A), 30.3 in bone 333 of slot 14 (0x28BFD429), and a NaN
+  (0xFFC00000) in the second matrices of bone 229 of slot 45 (0xBDB21C4F) and of two more: bones thrown off, in bodies at detail 3.
+- **The state of it, as the two facts give it:** a body held is drawn at its best, for the mod holds the component's byte at 0, and
+  posed at detail 3, for the engine keeps the animation object's byte there (a job of the pass is made by that object, and the
+  engine's own call that puts the detail there is not found). At detail 3 the engine poses few bones of a body and leaves the other
+  entries as they were; the body is drawn with every garment: the stretched skin and the cloth. Not the recording, not the copies.
+  What puts the bodies at 3 is not known: candidates are the freeze (`afreeze 0` then `jslots`: are they at 0 then?), and the engine's
+  viewer being elsewhere than the camera of the editor (a scripted camera: `CREATE_CAMERA`, `RENDER_SCRIPT_CAMS`).
+- **Build 66:** `animlod` does nothing; the watchdog passes over words of 1e30 and more, names the first three bones concerned and
+  counts them; `jslots` counts from the first pass and says the bodies by their distance to the engine's viewer and the detail.
+  Nothing of build 66 seen in game yet.

@@ -15,7 +15,7 @@ bool view(uintptr_t ped, View& v);
 // (then what asks the LOD through the getter still sees the engine's, unless lod_hook is on). False with nothing to hold.
 bool hold(uintptr_t ped, View& v);
 extern std::atomic<bool> animLodOn;  // the test animlod
-void animLodHold(uintptr_t body);  // with the test on: the detail of the body's animation object held at 0
+void animLodHold(uintptr_t body);  // the test taken out (it took the game down): does nothing
 // What was before the holding goes back on the person; nothing when the person is gone or was never held
 void release(uintptr_t ped, View& v);
 // "Seen this frame": the engine keeps a body it has just seen fully there, its garments on its skeleton and animated every

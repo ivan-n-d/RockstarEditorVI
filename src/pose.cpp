@@ -402,6 +402,20 @@ void jtraceStatus() {
 // detail its animation object goes by. A pass is where the recording goes into the frame and the copies; the expressions of a body
 // held are let run every frame (its detail held at 0), and a body posed twice or five times a second gives them a pose that jumps.
 std::atomic<double> g_countSince{0};
+// Where the engine measures a body's detail from: its viewer (the packed place at game+0xA02CF70, unpacked by hand as lod.cpp does)
+static bool viewerOf(float* out) {
+    uint8_t b[16];
+    if (!game::safeRead(game::base + 0xA02CF70, b, 16)) return false;
+    float f[4];
+    int16_t sec[4];
+    memcpy(f, b, 16);
+    memcpy(sec, b + 12, 8);
+    out[0] = f[0] + 32.f * sec[0];
+    out[1] = f[1] + 32.f * sec[1];
+    out[2] = f[2];
+    out[3] = 0.f;
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
 static double g_slotsSince = 0;
 void countBegin() {
     double now = nowSec();
@@ -415,7 +429,9 @@ void jslotsStatus() {
     double seconds = since > 0 ? now - since : 0.0;
     if (seconds < 0.5) seconds = 0.5;
     static const char* bands[5] = {"under 5", "5 to 10", "10 to 20", "20 to 40", "40 and more"};
-    uint32_t table[5][5] = {};
+    uint32_t table[5][5] = {}, away[4][5] = {};
+    float viewer[4];
+    bool haveViewer = viewerOf(viewer);
     int top = g_top.load(std::memory_order_acquire), bodies = 0;
     float worst = 0.f;
     for (int i = 0; i < top; i++) {
@@ -428,11 +444,33 @@ void jslotsStatus() {
         if (lod > 4) lod = 4;
         table[band][lod]++;
         worst = std::max(worst, hz);
+        if (haveViewer) {  // how far the body is from the engine's viewer (its entity's packed place at +0x70, as the viewer's is unpacked)
+            __try {
+                uintptr_t body = g_slots[i].owner.load(std::memory_order_relaxed), ent = body ? game::rd<uintptr_t>(body + 0x98) : 0;
+                if (ent) {
+                    uint8_t b[16];
+                    memcpy(b, (const void*)(ent + 0x70), 16);
+                    float f[4];
+                    int16_t sec[4];
+                    memcpy(f, b, 16);
+                    memcpy(sec, b + 12, 8);
+                    V3 d = V3{f[0] + 32.f * sec[0], f[1] + 32.f * sec[1], f[2]} - V3{viewer[0], viewer[1], viewer[2]};
+                    float m = length(d);
+                    away[std::isfinite(m) ? (m < 10.f ? 0 : m < 20.f ? 1 : m < 40.f ? 2 : 3) : 3][lod]++;
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
     }
     logf("the bodies' passes in %.0f s: %d bodies with pose jobs; passes a second by the detail of their animation object (0 best):", seconds, bodies);
     for (int band = 0; band < 5; band++)
         logf("  %-10s a second: detail 0 %3d, 1 %3d, 2 %3d, 3 %3d, 4 %3d", bands[band], table[band][0], table[band][1], table[band][2], table[band][3], table[band][4]);
-    logf("  the most: %.0f a second; the animation detail set right %u times (animlod)", worst, animLodFixed.load());
+    logf("  the most: %.0f a second", worst);
+    if (haveViewer) {
+        static const char* metres[4] = {"under 10 m", "10 to 20 m", "20 to 40 m", "40 m and more"};
+        for (int m = 0; m < 4; m++)
+            logf("  %-12s from the engine's viewer: detail 0 %3d, 1 %3d, 2 %3d, 3 %3d, 4 %3d", metres[m], away[m][0], away[m][1], away[m][2], away[m][3], away[m][4]);
+    } else
+        logf("  the engine's viewer could not be read");
     int said = 0;
     for (int i = 0; i < top && said < 16; i++) {
         uint32_t n = g_slots[i].poses.load(std::memory_order_relaxed);
@@ -450,9 +488,11 @@ static const char* roleNames(int role) {
 }
 using JobFn = uintptr_t (*)(uintptr_t);
 static JobFn g_origCopyJob, g_origPoseJob;
-// A look at the skeleton as a pass and what came after it left it (on with the diagnostics): the bones' matrices are posed bones of
-// 0x30 bytes twice over and 0x30 more; a float in them that is no number, or larger than any bone's place, is logged with its bone
-// (what the stretched polygons of the user come from is to show itself so). Counted for "jtrace".
+// A look at the skeleton as a pass and what came after it left it (on with the diagnostics). A bone's entry is 0x30 bytes, its name
+// (a hash) at +0x1C: no float. The entries are the posed bones twice over, 0x30 between. Said: a float that is no number, and one of
+// 20 m to 1e30 in the first matrices (a bone thrown off: the stretched skin and cloth of the user's pictures, 2026-12-23); a word of
+// 1e30 and more is no place but the engine's own (the same word in one bone of many bodies, seen in game). The first bones concerned
+// are named, that a constant one does not hide the others.
 std::atomic<uint32_t> g_badBones{0};
 static void bonesLook(Slot& s, uintptr_t st) {
     Skel k;
@@ -461,29 +501,44 @@ static void bonesLook(Slot& s, uintptr_t st) {
     if (!arr) return;
     uint32_t bytes = (uint32_t)k.posed * 0x60 + 0x30;
     const uint8_t* a = (const uint8_t*)arr;
-    for (uint32_t i = 0; i + 4 <= bytes; i += 4) {
+    uint32_t found[3] = {}, words[3] = {}, n = 0, all = 0;
+    for (uint32_t i = 0; i + 4 <= bytes && all < 1000; i += 4) {
         if (i >= k.posed * 0x30 && i < k.posed * 0x30 + 0x30) continue;  // the 0x30 between the two sets of matrices
-        if (i % 0x30 == 0x1C) continue;  // a bone's name (a hash): the word at +0x1C of its entry, no float (seen in game 2026-12-23)
+        if (i % 0x30 == 0x1C) continue;  // a bone's name (a hash), no float
         uint32_t u;
         memcpy(&u, a + i, 4);
         float f;
         memcpy(&f, &u, 4);
-        // a bone's first matrices hold places of metres: a value farther than 20 m in one is a bone thrown off (the stretched skin
-        // and cloth of the user's pictures, 2026-12-23); the second set may hold the world's own places
-        if (std::isfinite(f) && std::abs(f) <= (i < k.posed * 0x30 ? 20.f : 10000.f)) continue;
-        g_badBones.fetch_add(1, std::memory_order_relaxed);
-        static std::atomic<double> saidAt{0};
-        double now = nowSec(), was = saidAt.load(std::memory_order_relaxed);
-        if (now - was < 0.5 || !saidAt.compare_exchange_strong(was, now)) return;
-        uint32_t entry = i / 0x30, side = entry >= k.posed ? 1 : 0, e = side ? entry - k.posed - 1 : entry;  // the first matrices, then 0x30 more, then the second
-        uint32_t b = 0, n = 0, name = 0;
-        while (b < k.bones && n <= e) n += k.slots[b++] != -1;
-        if (n > e && b) { b--; const float* r = boneRecord(st, b); if (r) memcpy(&name, (const uint8_t*)r + 0x1C, 4); }
-        logf("the skeleton of the body in slot %d (posed %u, %u passes a second of late, its animation detail %u) holds a value that is no number or too large: at byte %u of its bones (the %s matrices, entry %u: bone %u, its name 0x%08X), 0x%08X; it replays %d",
-             (int)(&s - g_slots), k.posed, (unsigned)(s.hz.load(std::memory_order_relaxed)), (unsigned)s.animLod.load(std::memory_order_relaxed), i, side ? "second" : "first", entry,
-             n > e ? b : 0xFFFFFFFFu, name, u, s.replay.load(std::memory_order_acquire) ? 1 : 0);
-        return;
+        float mag = std::abs(f);
+        bool first = i < k.posed * 0x30;
+        if (std::isfinite(f) && !(first ? (mag > 20.f && mag < 1e30f) : (mag > 10000.f && mag < 1e30f))) continue;
+        all++;
+        if (n < 3) {
+            found[n] = i / 0x30;
+            words[n] = u;
+            n++;
+        }
     }
+    if (!all) return;
+    g_badBones.fetch_add(1, std::memory_order_relaxed);
+    static std::atomic<double> saidAt{0};
+    double now = nowSec(), was = saidAt.load(std::memory_order_relaxed);
+    if (now - was < 0.5 || !saidAt.compare_exchange_strong(was, now)) return;
+    char line[900];
+    int at = snprintf(line, sizeof line, "the skeleton of the body in slot %d (posed %u, %.0f passes a second of late, its animation detail %u) holds %u values that are no place:", (int)(&s - g_slots), k.posed,
+                      (double)s.hz.load(std::memory_order_relaxed), (unsigned)s.animLod.load(std::memory_order_relaxed), all);
+    for (uint32_t j = 0; j < n && at > 0 && (size_t)at < sizeof line; j++) {
+        uint32_t entry = found[j], side = entry >= k.posed ? 1 : 0, e = side ? entry - k.posed - 1 : entry;
+        uint32_t b = 0, c = 0, name = 0;
+        while (b < k.bones && c <= e) c += k.slots[b++] != -1;
+        if (c > e && b) {
+            b--;
+            const float* r = boneRecord(st, b);
+            if (r) memcpy(&name, (const uint8_t*)r + 0x1C, 4);
+        }
+        at += snprintf(line + at, sizeof line - at, " %s matrices, entry %u (bone %u, name 0x%08X) 0x%08X;", side ? "second" : "first", entry, c > e ? b : 0xFFFFFFFFu, name, words[j]);
+    }
+    logf("%s it replays %d", line, s.replay.load(std::memory_order_acquire) ? 1 : 0);
 }
 // The pass makes its copies out of the pose frame before the pose job, and hair, lashes and cloth are worked out from such copies
 // (Modmee hooks this job for the same reason): with the recording written into the frame inside the pose job only, they held the
@@ -593,6 +648,7 @@ static uintptr_t hkPoseJob(uintptr_t job) {
             if (perf) s->owner.store(perf - 0xB0, std::memory_order_relaxed);
             g_jobs[0].fetch_add(1, std::memory_order_relaxed);
             s->poses.fetch_add(1, std::memory_order_relaxed);
+            if (g_countSince.load(std::memory_order_relaxed) == 0) g_countSince.store(nowSec(), std::memory_order_relaxed);  // before the first count: from the first pass
             if (perf) {  // the detail its animation object goes by: the jobs of a pass are made by it (0x74780 reads it at +0x10 of the object)
                 uintptr_t anim = perf - 0xB0 - 0x38;
                 if (anim > 0x40) s->animLod.store(*(const uint8_t*)(anim + 0x10), std::memory_order_relaxed);

@@ -259,7 +259,7 @@ static void command(const std::string& line) {
         logf("the recording into the copies a pass makes out of the pose frame: %s", on == 2 ? "before the copies too (by the table of the pass before: the test)" : on == 1 ? "at the pose job, by the frame's own table" : "off");
     }
     else if (c == "jslots") pose::jslotsStatus();
-    else if (c == "animlod") { int on = 0; i >> on; lod::animLodOn = on != 0; logf("the detail of the animation object of a body on stage held at 0: %d", on != 0); }
+    else if (c == "animlod") { int on = 0; i >> on; lod::animLodOn = on != 0; logf("the detail of the animation object of a body on stage held at 0: taken out (with it at 0 the engine ran a job for bodies held that went down, build 65): nothing is done"); }
     else if (c == "acat") { int k = 7; i >> k; g_cfg.actorCategory = k & 0xFF; logf("the categories the expressions of a body on stage are let by: %02X", g_cfg.actorCategory); }
     else if (c == "prest") { int on = 0; i >> on; pose::poseRest = on != 0; logf("the pose routine's write puts the rest pose where the recording has nothing: %d", on != 0); }
     else if (c == "eraw") {

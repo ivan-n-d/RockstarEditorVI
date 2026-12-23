@@ -235,17 +235,11 @@ static void install() {
     logf("LOD getter hook: %s", MH_StatusToString(s));
 }
 
-// The detail the animation object of a body goes by (its record is the body's less 0x38, the byte at +0x10), held at 0: the jobs
-// of a pass are made by it (0x74780: the pose job only with a state of it), and a body whose passes are few gives its expressions,
-// let run every frame by the component's detail held at 0, a pose that jumps. The test "animlod" (2026-12-23).
-void animLodHold(uintptr_t body) {
-    if (!animLodOn.load(std::memory_order_relaxed) || body < 0x40) return;
-    uint8_t b = 0;
-    if (rd8(body - 0x28, b) && b) {
-        wr8(body - 0x28, 0);
-        animLodFixed.fetch_add(1, std::memory_order_relaxed);
-    }
-}
+// The detail the animation object of a body goes by (its record is the body's less 0x38, the byte at +0x10; the jobs of a pass are
+// made by it). Holding it at 0 from the tick took the game down at once (2026-12-23, build 65): with it at 0 the job 0x48B47C0 ran
+// for bodies held and went through a list of theirs with a place left empty (larp's crashes.log: 0x4E4D263, a read of 0x18). A
+// body's way to that detail is the engine's own, with what it loads for it. Kept as a name for the dev command: it does nothing.
+void animLodHold(uintptr_t body) { (void)body; }
 
 bool hold(uintptr_t ped, View& v) {
     View n;
