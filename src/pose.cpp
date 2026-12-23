@@ -417,6 +417,8 @@ static bool viewerOf(float* out) {
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 static double g_slotsSince = 0;
+static std::atomic<uint32_t> g_farLet{0};  // scene.cpp: the people on stage let to the engine's own detail (posed by it at detail 2 or 3)
+void farLet() { g_farLet.fetch_add(1, std::memory_order_relaxed); }
 void countBegin() {
     double now = nowSec();
     g_countSince.store(now, std::memory_order_relaxed);
@@ -488,6 +490,7 @@ void jslotsStatus() {
         if (!n || !lod) continue;
         said++;
         logf("  slot %d: %.0f passes a second, its animation detail %u, it replays %d", i, (double)(n / seconds), lod, g_slots[i].replay.load(std::memory_order_acquire) ? 1 : 0);
+    logf("  let to the engine's own detail by their detail (lodnear): %u ticks", g_farLet.exchange(0, std::memory_order_relaxed));
     }
     g_slotsSince = now;
     for (int i = 0; i < top; i++) g_slots[i].poses.store(0, std::memory_order_relaxed);
@@ -539,6 +542,7 @@ static void bonesLook(Slot& s, uintptr_t st) {
     (void)end;
     if (!all) return;
     g_badBones.fetch_add(1, std::memory_order_relaxed);
+    if (s.animLod.load(std::memory_order_relaxed) >= 2) return;  // posed with few bones by the engine: said no more of it
     static std::atomic<double> saidAt{0};
     double now = nowSec(), was = saidAt.load(std::memory_order_relaxed);
     if (now - was < 0.5 || !saidAt.compare_exchange_strong(was, now)) return;
@@ -960,6 +964,10 @@ bool install() {
 }
 
 uintptr_t bodyOf(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].owner.load(std::memory_order_relaxed) : 0; }
+int animDetail(int slot) {
+    if (slot < 0 || slot >= kSlots || !g_slots[slot].owner.load(std::memory_order_relaxed)) return -1;
+    return g_slots[slot].animLod.load(std::memory_order_relaxed);
+}
 
 int acquire() {
     for (int i = 0; i < kSlots; i++)

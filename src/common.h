@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 67";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 68";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -109,6 +109,9 @@ struct Config {
     bool clearBlood = true;      // one recorded that plays itself again has the blood and dirt it got since taken off it
     bool particles = true;       // particle effects that start near the camera are recorded (from the engine's own starting of them) and started again on playback
     bool particleTurn = true;    // the recorded turn is given to the start natives as angles (pitch, roll, yaw), applied yaw about Z, then pitch about X, then roll about Y: the engine's own order, as its function 0x1180580 was asked on 2026-12-23 (eight turns, all matching)
+    bool lodNearOnly = true;     // a body the engine poses at detail 2 or 3 (far from its focus) is let to the engine's own detail: not held at 0,
+                                 // not stamped seen. Held at 0 it was drawn with every garment over bones the engine had not posed: the stretched
+                                 // skin and cloth (2026-12-23). The dev command lodnear
     bool actorLodHold = true;    // the people of the clip are kept at their best detail: the engine's animation LOD held at 0, that faces, hair and cloth are worked out every frame (lod.cpp)
     bool lodSkeleton = false;     // ... and the engine's own "LOD to the skeleton" is called too: off, it rebuilt skeletons against the animation jobs
     bool forceUpdate = false;        // the animation of the people on stage is asked to be updated every tick (as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it): a held body was evaluated ten times a second, not every frame

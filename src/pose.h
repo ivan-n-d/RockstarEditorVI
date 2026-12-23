@@ -44,6 +44,8 @@ extern std::atomic<uint32_t> earlyBy;     // how often the recording went into a
 extern std::atomic<int> earlyOn;          // earlyc: 1 the commit at the pose job (the default), 2 before the copies too (the test), 0 off
 extern std::atomic<uint32_t> g_badBones;       // passes whose skeleton held a value that is no number or too large
 extern std::atomic<uint32_t> animLodFixed;     // the detail of an animation object set back to 0 (lod.cpp)
+void farLet();                                 // scene.cpp, for each person on stage let to the engine's own detail (jslots says and resets)
+int animDetail(int slot);                   // the detail the body's animation object goes by (0 best, 3 far), -1 when no pose job of it was seen
 uintptr_t bodyOf(int slot);                   // the record of the body a job of the slot's names itself by, 0 when none
 void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)
 void jslotsStatus();                          // the dev command "jslots"

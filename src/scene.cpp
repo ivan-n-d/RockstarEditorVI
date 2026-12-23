@@ -164,11 +164,22 @@ void relodVehicles() {  // the dev command "vlod": the clip's vehicles' detail m
 }
 // The engine's detail of a person on stage, held at the best (lod.cpp). Said when the engine puts its own back after a tick:
 // then what asks the LOD through the getter still sees the engine's, and lod_hook 1 is the other half of it.
+// The engine poses a body by the detail of its animation object, which goes by the body's distance from the engine's focus
+// (`jslots`, 2026-12-23: 3 at 40 m and more, few of its bones posed, 20 to 30 passes a second or fewer). Held at LOD 0, such a body
+// was drawn with every garment over bones the engine had not posed: the stretched skin and cloth of the user's pictures, with every
+// turn of the camera that brought more of them in view. With the focus following the camera (build 67) the engine itself gives the
+// bodies near the camera their best detail; the far ones are let to its own (lodnear), as any far person of the street is.
 static void holdLod(Actor& a) {
     static double saidAt = 0;
     static int again = 0;
-    if (g_cfg.keepVisible) lod::seen(a.ptr);
     if (a.pose >= 0) lod::animLodHold(pose::bodyOf(a.pose));
+    int detail = g_cfg.lodNearOnly && a.pose >= 0 ? pose::animDetail(a.pose) : -1;
+    if (detail >= 2) {
+        pose::farLet();
+        if (a.lod.held != 0xFF) lod::release(a.ptr, a.lod);
+        return;
+    }
+    if (g_cfg.keepVisible) lod::seen(a.ptr);
     if (!g_cfg.actorLodHold || !lod::hold(a.ptr, a.lod) || ++again < 3 || nowSec() - saidAt < 2) return;
     saidAt = nowSec();
     again = 0;

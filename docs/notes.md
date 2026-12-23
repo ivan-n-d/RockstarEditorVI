@@ -791,3 +791,21 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
 - **Build 67:** the focus follows the camera of the editor every tick, with the camera's speed (`[playback]`... the dev command
   `ffocus`, on by default); `jslots` says the viewer, the camera and the player and the bodies' true distances; the watchdog looks at
   the second set of a skeleton's entries. Nothing of build 67 seen in game yet.
+
+- **Seen in game by the user (2026-12-23, build 67): the artifacts stay; the faces are truly more detailed ("deep skin texture").**
+  `jslots`: the engine's viewer is the camera of the editor now (0 m from it); the player 39 m from it; 32 bodies with pose jobs,
+  **all at detail 3 and all 40 m and more from the viewer** (their true distances now), 20 of them at 20 to 40 passes a second and
+  12 slower.
+- The sample of a skeleton's entries: an entry is a quaternion, a place and a scale (12 floats); the first set is the bones' local
+  transforms, the second their object ones. (The "name at +0x1C" of build 64 was the place's fourth float, an odd word in it.)
+- The watchdog (273 lines) then said what a body at detail 3 is: hundreds of its entries the identity (0, 0, 0, 1) with a word that
+  is no place in them. The engine poses few bones of such a body and leaves the rest.
+- **So the artifacts:** a body 40 m and more from the camera is posed by the engine at detail 3, as any far person of the street is,
+  and drawn at LOD 3 by it. The mod held its LOD at 0 (as at 21: every body of a clip at its best, that hair, cloth and faces be
+  worked out): drawn with every garment over bones the engine had not posed. With every turn of the camera more of them came into
+  the picture; an export of a slow camera had few of them in view. With the focus following the camera (67) the engine itself gives
+  the bodies near the camera their best detail, faces first.
+- **Build 68 (`lodnear`, on by default):** a body whose animation object goes by detail 2 or 3 is let to the engine's own detail: its
+  LOD not held at 0, not stamped seen, the hold it had given back; held and stamped as before where the engine poses it at 0 or 1,
+  and where no pose job of it was seen. `jslots` says how many ticks let bodies so. The watchdog says nothing more of bodies at
+  detail 2 and 3. Nothing of build 68 seen in game yet.
