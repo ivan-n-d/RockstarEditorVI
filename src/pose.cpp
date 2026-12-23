@@ -582,14 +582,41 @@ bool snapshot(uintptr_t st) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { g_snap.clear(); return false; }
 }
-// How far the bones of the snapshot are from the recording as the slot holds it (the sample of the tick, what the pose job writes)
-// and from the sample of the tick before (what it wrote for the frame that was drawn): the smaller of the two, a bone. The bones
-// of the body's own group go by index, as the write does. The worst bone by place and by turn, the four farthest, the root's own.
+// How far the bones of a skeleton's snapshot are from the recording: a bone against one sample or against two (the smaller of
+// the two). The bones of the body's own group go by index, as the write does. The worst bone by place and by turn, the four
+// farthest, those off (moved more than 5 cm or turned more than 20 degrees: for the log), the root's own place against the first
+// sample (with a frame of motion in it, when that is the sample of the tick).
 static float turnOf(const Quat& a, const Quat& b) {
     float n = std::sqrt((a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w) * (b.x * b.x + b.y * b.y + b.z * b.z + b.w * b.w));
     if (!(n > 0.f)) return 0.f;
     float d = std::min(1.f, std::abs((a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) / n));
     return (float)(2.0 * std::acos(d) * 57.295779513);
+}
+static void diffOne(const float* e, uint32_t i, const Bone* a, const Bone* b, Diff& d) {  // e: the entry of the bone in the snapshot
+    if (!std::isfinite(e[0]) || !std::isfinite(e[3]) || !std::isfinite(e[4]) || !std::isfinite(e[6])) return;
+    V3 at{e[4], e[5], e[6]};
+    float dp = 1e9f, dq = 1e9f;
+    if (a && a->ps == kValue) dp = length(at - a->p);
+    if (b && b->ps == kValue) dp = std::min(dp, length(at - b->p));
+    if (a && a->qs == kValue) dq = turnOf(Quat{e[0], e[1], e[2], e[3]}, a->q);
+    if (b && b->qs == kValue) dq = std::min(dq, turnOf(Quat{e[0], e[1], e[2], e[3]}, b->q));
+    if (dp > 1e8f && dq > 1e8f) return;
+    d.compared++;
+    if (dp > d.dp) { d.dp = dp; d.boneP = i; }
+    if (dp > 0.02f)
+        for (int k = 0; k < 4; k++)
+            if (dp > d.topD[k]) {
+                for (int m = 3; m > k; m--) { d.top[m] = d.top[m - 1]; d.topD[m] = d.topD[m - 1]; }
+                d.top[k] = i;
+                d.topD[k] = dp;
+                break;
+            }
+    if (i == 0 && a && a->ps == kValue) { d.rootOff = length(at - a->p); memcpy(d.root, e, 28); d.rootHas = true; }
+    if (dq > d.dq) { d.dq = dq; d.boneQ = i; }
+    if ((dp < 1e8f && dp > 0.05f) || (dq < 1e8f && dq > 20.f)) {
+        if (d.offN < 24) { d.off[d.offN] = i; d.offP[d.offN] = dp < 1e8f ? dp : -1.f; d.offQ[d.offN] = dq < 1e8f ? dq : -1.f; }
+        d.offN++;
+    }
 }
 bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
     d = {};
@@ -605,39 +632,27 @@ bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
     uint32_t take = std::min({s.pg[0], (uint32_t)f.layout.groups[0], (uint32_t)f.bones.size(), posed});
     for (uint32_t i = 0; i < take; i++) {
         if (slots[i] < 0) continue;
-        const Bone& o = f.bones[i];
         const Bone* b2 = before && i < before->size() ? &(*before)[i] : nullptr;
-        const float* e = (const float*)(entries + (size_t)(uint32_t)slots[i] * 0x30);
-        if (!std::isfinite(e[0]) || !std::isfinite(e[3]) || !std::isfinite(e[4]) || !std::isfinite(e[6])) continue;
-        bool counted = false;
-        if (o.ps == kValue || (b2 && b2->ps == kValue)) {
-            counted = true;
-            V3 at{e[4], e[5], e[6]};
-            float dp = 1e9f;
-            if (o.ps == kValue) dp = length(at - o.p);
-            if (b2 && b2->ps == kValue) dp = std::min(dp, length(at - b2->p));
-            if (dp > d.dp) { d.dp = dp; d.boneP = i; }
-            if (dp > 0.02f)
-                for (int k = 0; k < 4; k++)
-                    if (dp > d.topD[k]) {
-                        for (int m = 3; m > k; m--) { d.top[m] = d.top[m - 1]; d.topD[m] = d.topD[m - 1]; }
-                        d.top[k] = i;
-                        d.topD[k] = dp;
-                        break;
-                    }
-            if (i == 0 && o.ps == kValue) { d.rootOff = length(at - o.p); memcpy(d.root, e, 28); d.rootHas = true; }
-        }
-        if (o.qs == kValue || (b2 && b2->qs == kValue)) {
-            counted = true;
-            Quat q{e[0], e[1], e[2], e[3]};
-            float dq = 1e9f;
-            if (o.qs == kValue) dq = turnOf(q, o.q);
-            if (b2 && b2->qs == kValue) dq = std::min(dq, turnOf(q, b2->q));
-            if (dq > d.dq) { d.dq = dq; d.boneQ = i; }
-        }
-        d.compared += counted;
+        diffOne((const float*)(entries + (size_t)(uint32_t)slots[i] * 0x30), i, &f.bones[i], b2, d);
     }
     ReleaseSRWLockShared(&s.lock);
+    return d.compared > 0;
+}
+// A recording: the frame just captured against the skeleton it was captured in, as that stands at the tick (what the passes after
+// the pose routine left in it): the hands and the face are laid over the base pose there, and the capture holds the base pose only.
+bool afterCapture(int slot, const Frame& f, Diff& d) {
+    d = {};
+    if (slot < 0 || slot >= kSlots) return false;
+    Slot& s = g_slots[slot];
+    uintptr_t st = s.state.load(std::memory_order_relaxed);
+    if (!st || !snapshot(st) || f.bones.empty() || f.layout.groups.empty()) return false;
+    uint32_t posed = (uint32_t)(g_snap.size() / 0x32);
+    const int16_t* slots = (const int16_t*)(g_snap.data() + (size_t)posed * 0x30);
+    uint32_t take = std::min({(uint32_t)f.layout.groups[0], (uint32_t)f.bones.size(), posed});
+    for (uint32_t i = 0; i < take; i++) {
+        if (slots[i] < 0) continue;
+        diffOne((const float*)(g_snap.data() + (size_t)(uint32_t)slots[i] * 0x30), i, &f.bones[i], nullptr, d);
+    }
     return d.compared > 0;
 }
 // ---- jsync: the timeline of one body (the dev command, scene.cpp) ------------------------------------------------------
@@ -705,52 +720,58 @@ static void stackTake(const char* what, uint32_t site, std::atomic<uint32_t>& le
     if (left.fetch_sub(1, std::memory_order_relaxed) == 1) chainLog(what);
 }
 void stackArm(uint32_t takes) { chainReset(); g_stackLeft.store(takes, std::memory_order_relaxed); logf("jstack: the next %u times the engine asks where the bones of a body that replays are, their ways up are logged (as RVAs)", takes); }
-void convArm(uint32_t takes) { chainReset(); g_convLeft.store(takes, std::memory_order_relaxed); logf("jconv: the next %u conversion jobs (48AB550) of bodies that replay are logged with their ways up (as RVAs)", takes); }
+void convArm(uint32_t takes) { chainReset(); g_convLeft.store(takes, std::memory_order_relaxed); logf("jconv: the next %u conversions before the drawing (55D45C0) are logged: those of bodies that replay with where their source and destination lie, and their ways up (as RVAs)", takes); }
 
-// The conversion job (game+0x48AB550): the frame by a table into what the drawing copies read (a page guard showed them filled
-// by what it calls, game+0x55D45C0). Hooked for the dev command "jconv" only.
-static uintptr_t (*g_origConvJob)(uintptr_t);
+// The conversion job (game+0x48AB550) calls game+0x55D45C0(dst, src, a table, a count, a flag): planes of quaternions read
+// from src, turned and clamped, written to dst: what the drawing copies read are filled by it (a page guard showed that). The job
+// itself starts with AVX and MinHook makes no trampoline for it; this function does. Hooked for the dev command "jconv" (a stack
+// of it, and where its source and its destination lie for a body that replays) and for the timeline of jsync.
+using ConvFn = void (*)(uintptr_t, uintptr_t, uintptr_t, uint32_t, uint8_t);
+static ConvFn g_origConv;
 static bool convReady() {
     static int ready = -1;
-    if (ready < 0) ready = game::siteOk(S_CONVERT_JOB) ? 1 : 0;
+    if (ready < 0) ready = game::siteOk(S_CONVERT) ? 1 : 0;
     return ready != 0;
 }
-static uintptr_t hkConvJob(uintptr_t job) {
-    if (g_convLeft.load(std::memory_order_relaxed) > 0 && g_top.load(std::memory_order_relaxed)) {
-        int found = -1;
-        const char* whatA = "other", *whatB = "other";
-        uintptr_t a = 0, b = 0, table = 0;
-        uint32_t count = 0;
-        int8_t flag = 0;
-        __try {
-            a = *(uintptr_t*)(job + 0x28);
-            b = *(uintptr_t*)(job + 0x30);
-            table = *(uintptr_t*)(job + 0x48);
-            count = *(uint32_t*)(job + 0x50);
-            flag = *(int8_t*)(job + 0x58);
-            for (int i = 0; i < g_top.load(std::memory_order_relaxed) && i < kSlots; i++) {
-                Slot& s = g_slots[i];
-                if (!s.replay.load(std::memory_order_relaxed)) continue;
-                uintptr_t jf = s.jobFrame.load(std::memory_order_relaxed), arr = s.arr.load(std::memory_order_relaxed);
-                uintptr_t end = arr + 0x60ULL * s.bones;
-                bool aj = a == jf, bj = b == jf, aa = arr && a >= arr && a < end, ba = arr && b >= arr && b < end;
-                if (!(aj || bj || aa || ba)) continue;
-                found = i;
-                whatA = aj ? "the frame its pose job last posed" : aa ? "its bones" : "other";
-                whatB = bj ? "the frame its pose job last posed" : ba ? "its bones" : "other";
-                break;
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        if (found >= 0)
-            logf("conv: the job %p of the body in slot %d: +0x28 %p (%s), +0x30 %p (%s), the table %p (%u), the flag %d", (void*)job, found, (void*)a, whatA, (void*)b, whatB, (void*)table, count, (int)flag);
-        else {
-            AcquireSRWLockExclusive(&g_chainLock);
-            g_chainOther++;
-            ReleaseSRWLockExclusive(&g_chainLock);
+static void convLook(uintptr_t dst, uintptr_t src, uint32_t count, uint8_t flag, bool any, bool sync) {
+    int top = std::min(g_top.load(std::memory_order_relaxed), kSlots);
+    int want = g_syncSlot.load(std::memory_order_relaxed);
+    for (int i = 0; i < top; i++) {
+        if (!any && i != want) continue;
+        Slot& s = g_slots[i];
+        if (!s.replay.load(std::memory_order_relaxed)) continue;
+        uintptr_t jf = s.jobFrame.load(std::memory_order_relaxed), bytes = s.jobBytes.load(std::memory_order_relaxed), arr = s.arr.load(std::memory_order_relaxed);
+        uintptr_t end = arr + 0x60ULL * s.bones;
+        const char *ws = "elsewhere", *wd = "elsewhere";
+        long so = 0, od = 0;
+        for (int k = 0; k < 4; k++) {  // where the planes of the source lie, and those of the destination
+            uintptr_t p = game::rd<uintptr_t>(src + 8 * (uintptr_t)k);
+            if (jf && bytes && p >= jf && p < jf + bytes) { ws = "in the frame its pose job last posed"; so = (long)(p - jf); break; }
+            if (arr && p >= arr && p < end) { ws = "in its bones"; so = (long)(p - arr); break; }
         }
-        stackTake("conv", 0x48AB550, g_convLeft);
+        for (int k = 0; k < 4; k++) {
+            uintptr_t p = game::rd<uintptr_t>(dst + 8 * (uintptr_t)k);
+            if (jf && bytes && p >= jf && p < jf + bytes) { wd = "in the frame its pose job last posed"; od = (long)(p - jf); break; }
+            if (arr && p >= arr && p < end) { wd = "in its bones"; od = (long)(p - arr); break; }
+        }
+        if (so == 0 && od == 0 && !strcmp(ws, "elsewhere") && !strcmp(wd, "elsewhere")) continue;
+        logf("conv%s: %.4f the body in slot %d: %u by a table, the flag %d; the source %s (%+ld), the destination %s (%+ld)", sync ? " (sync)" : "", nowSec(), i, count, (int)flag, ws, so, wd, od);
+        return;
     }
-    return g_origConvJob(job);
+    if (any) {
+        AcquireSRWLockExclusive(&g_chainLock);
+        g_chainOther++;
+        ReleaseSRWLockExclusive(&g_chainLock);
+    }
+}
+static void hkConv(uintptr_t dst, uintptr_t src, uintptr_t table, uint32_t count, uint8_t flag) {
+    uint32_t left = g_convLeft.load(std::memory_order_relaxed);
+    bool sync = g_syncSlot.load(std::memory_order_relaxed) >= 0 && syncOn();
+    if ((left > 0 || sync) && g_top.load(std::memory_order_relaxed)) {
+        __try { convLook(dst, src, count, flag, left > 0, sync); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        if (left > 0) stackTake("conv", 0x55D45C0, g_convLeft);
+    }
+    g_origConv(dst, src, table, count, flag);
 }
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
@@ -1232,10 +1253,10 @@ bool install() {
         logf("the copy job of a skeleton, hooked: %s; the pose job: %s", MH_StatusToString(c), MH_StatusToString(d));
         logf("the recording goes into the pose frame of a body held before the copies are made out of it (earlyc 0 turns it off)");
     }
-    {  // the conversion job, for the dev command "jconv"
-        MH_STATUS c = convReady() ? MH_CreateHook(game::base + S_CONVERT_JOB.rva, (void*)&hkConvJob, (void**)&g_origConvJob) : MH_ERROR_NOT_CREATED;
-        if (c == MH_OK) c = MH_EnableHook(game::base + S_CONVERT_JOB.rva);
-        logf("the conversion job of a skeleton (the frame by a table into what the drawing reads), hooked: %s", MH_StatusToString(c));
+    {  // the conversion before the drawing, for the dev command "jconv" and the timeline of jsync
+        MH_STATUS c = convReady() ? MH_CreateHook(game::base + S_CONVERT.rva, (void*)&hkConv, (void**)&g_origConv) : MH_ERROR_NOT_CREATED;
+        if (c == MH_OK) c = MH_EnableHook(game::base + S_CONVERT.rva);
+        logf("the conversion of a skeleton before the drawing (55D45C0), hooked: %s", MH_StatusToString(c));
     }
     {  // the second evaluation with it
         MH_STATUS c = siteOk2() ? MH_CreateHook(game::base + S_POSE_JOB2.rva, (void*)&hkPoseJob2, (void**)&g_origJob2) : MH_ERROR_NOT_CREATED;

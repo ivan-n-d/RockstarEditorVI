@@ -56,20 +56,24 @@ void jerkBegin(uintptr_t skel, double seconds);  // the dev command "jjerk": the
 bool jerkOn();                               // jjerk goes on
 uint32_t jerkSaid();                         // jjerk: how many writes were said
 bool replaying(int slot);                    // the slot replays now (jjerk's line)
-struct Diff {  // jcatch: the skeleton of a body against the recording
+struct Diff {  // the skeleton of a body against the recording (jcatch; what a capture does not hold)
     uint32_t compared = 0;      // bones with a recorded value
     uint32_t boneP = 0;         // the bone farthest by place
     float dp = 0;               // metres
     uint32_t boneQ = 0;         // the bone most turned
     float dq = 0;               // degrees
-    float rootOff = 0;          // the root's place against the recording's, metres
+    float rootOff = 0;          // the root's place against the first sample's, metres
     bool rootHas = false;       // the root has a recorded place
     float root[7] = {};         // the root's turn and place as the skeleton has them
     uint32_t top[4] = {};       // the four bones farthest by place
     float topD[4] = {};
+    uint32_t offN = 0;          // the bones off: moved more than 5 cm or turned more than 20 degrees
+    uint32_t off[24] = {};      // the first twenty-four of them, with their place (-1: none) and their turn (-1: none)
+    float offP[24] = {}, offQ[24] = {};
 };
 bool snapshot(uintptr_t st);               // jcatch: a copy of the local transforms of a skeleton's entries, and of its table; read on the tick thread
 bool deviation(int slot, const std::vector<Bone>* before, Diff& d);  // jcatch: the snapshot against the slot's sample (and the sample of the tick before, if given)
+bool afterCapture(int slot, const Frame& f, Diff& d);  // a recording: the frame just captured against its skeleton as it stands at the tick (what the capture does not hold)
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
 extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged

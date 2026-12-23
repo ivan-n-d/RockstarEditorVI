@@ -8,7 +8,9 @@
 
 namespace rec {
 using namespace game;
-struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false; int bare = 0; lod::View lod; pose::Frame last; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain
+struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false;
+    pose::Bone rootAt;  /* the root in the pose captured the time before */ bool rootHas = false, saidAfter = false; int rebased = 0;  /* how many place keys were left out: a ragdoll's first frame */
+     int bare = 0; lod::View lod; pose::Frame last; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain
 struct PedStat {  // what became of a person's poses (the log)
     uint32_t asked = 0, got = 0, askedInView = 0, gotInView = 0, noSkeleton = 0;
     double ticks = 0, inView = 0;
@@ -18,6 +20,7 @@ static std::vector<PedStat> g_stat;
 static int g_outfits, g_noOutfit;  // what people wore: kept by the game, or not
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
+static int g_afterLooked = 0, g_afterBodies = 0, g_afterBones = 0;  /* what the capture does not hold: people looked at, those with other bones after the passes, their bones by the first look */
 // loose things that move while the recording runs (objectsTick)
 struct ObjLive { int track; uintptr_t ptr; uint32_t slot; double seen; };
 struct ObjSeen { uint32_t slot; V3 p; };
@@ -332,6 +335,7 @@ static void finish(bool save) {
         logf("people's doings: %zu tracks keep them, %zu end in a vehicle", std::count_if(c->tracks.begin(), c->tracks.end(), [](const Track& t) { return !t.states.empty(); }), seated);
     }
     if (g_cfg.outfits) logf("what they wore: the game kept it for %d people, gave none for %d", g_outfits, g_noOutfit);
+    if (g_cfg.diagnostics && g_afterLooked) logf("what the capture does not hold: of %d people looked at, %d had bones in the skeleton after the passes other than in the frame captured (%d bones by the first look of each)", g_afterLooked, g_afterBodies, g_afterBones);
     notify("Saving clip...");
     g_saving++;
     std::thread([c, sound, cuts = g_cuts] {
@@ -539,10 +543,43 @@ void tick() {
             if (pose::takeCapture(l.pose, g_frame)) {
                 if (l.pool == Pool::Ped) holdGarments(l, g_frame);
                 t.pose.add(g_t, g_frame);
+                // The first frame of a ragdoll: the engine puts the origin of the body on the ground after the pose of that frame was
+                // made, so the place is the new one and the pose the old (the body went under the ground for a frame in game,
+                // 2026-12-24). Where the origin jumps up or down by a third of a metre in a frame while the root of the pose stands
+                // still, that place key is left out: the place goes on to the next key over two frames, with the pose.
+                if (l.pool == Pool::Ped && t.x.size() >= 2 && !g_frame.bones.empty() && g_frame.bones[0].ps == pose::kValue) {
+                    const XKey& now = t.x.back();
+                    const XKey& was = t.x[t.x.size() - 2];
+                    float dz = now.p.z - was.p.z, way = length(now.p - was.p);
+                    if (std::abs(dz) > 0.3f && std::abs(dz) >= 0.8f * way && l.rootHas && l.rootAt.ps == pose::kValue && length(g_frame.bones[0].p - l.rootAt.p) < 0.01f) {
+                        t.x.pop_back();
+                        if (!l.rebased++) logf("person %d: its origin jumped %+.2f m in a frame while its pose stood still (a ragdoll's first frame): that place key left out", l.track, (double)dz);
+                    }
+                }
+                l.rootHas = true;
+                l.rootAt = g_frame.bones[0];
                 s.got++;
                 s.gotInView += seen;
                 if (s.lastPose >= 0) s.longest = std::max(s.longest, g_t - s.lastPose);
                 s.lastPose = g_t;
+                if (g_cfg.diagnostics && l.pool == Pool::Ped && !l.saidAfter) {  // once a person: the frame captured against its skeleton after the passes
+                    pose::Diff d;
+                    if (pose::afterCapture(l.pose, g_frame, d)) {
+                        l.saidAfter = true;
+                        g_afterLooked++;
+                        if (d.offN) {
+                            g_afterBodies++;
+                            g_afterBones += (int)d.offN;
+                            std::string list;
+                            for (uint32_t k = 0; k < d.offN && k < 16; k++) {
+                                char one[64];
+                                snprintf(one, sizeof one, "%s%u(%.2f m, %.0f°)", k ? ", " : "", d.off[k], (double)std::max(0.f, d.offP[k]), (double)std::max(0.f, d.offQ[k]));
+                                list += one;
+                            }
+                            logf("person %d at %.2f s: what the capture does not hold: %u of %u bones of the frame are other in the skeleton after the passes (moved at most %.2f m, bone %u; turned at most %.0f°, bone %u): %s%s", l.track, (double)g_t, d.offN, d.compared, (double)d.dp, d.boneP, (double)d.dq, d.boneQ, list.c_str(), d.offN > 16 ? " ..." : "");
+                        }
+                    }
+                }
             }
         }
         i++;

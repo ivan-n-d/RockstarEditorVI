@@ -301,6 +301,28 @@ static bool open(In& i, const std::filesystem::path& p) {
     i.f.open(p, std::ios::binary);
     return !ec && i.f;
 }
+// The first frame of a ragdoll in clips recorded before build 75: the origin of a person jumps down (or, at the end of one, up) by
+// a third of a metre in a frame while the root of its pose stands still: the place key of that frame is left out, as the recorder
+// leaves it out now (said where it is made).
+static void repairRebase(Clip& c) {
+    uint32_t left = 0;
+    std::vector<pose::Bone> a, b;
+    for (auto& t : c.tracks) {
+        if (t.type != 0 || t.x.size() < 2 || t.pose.times.empty()) continue;
+        for (size_t i = 1; i < t.x.size();) {
+            const XKey& k = t.x[i], &p = t.x[i - 1];
+            float dz = k.p.z - p.p.z, way = length(k.p - p.p);
+            if (std::abs(dz) > 0.3f && std::abs(dz) >= 0.8f * way && t.pose.sample(p.t, a) && t.pose.sample(k.t, b) && !a.empty() && !b.empty() && a[0].ps == pose::kValue && b[0].ps == pose::kValue &&
+                length(a[0].p - b[0].p) < 0.01f) {
+                t.x.erase(t.x.begin() + (std::ptrdiff_t)i);
+                left++;
+                continue;
+            }
+            i++;
+        }
+    }
+    if (left) logf("%u place keys left out at the load: the origin of a body jumped in a frame while its pose stood still (the first frame of a ragdoll, recorded before build 75)", left);
+}
 // A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
 // the named vehicle stands within 8 m of the person it stays; else the recorded vehicle nearest the person, within 6 m, is named.
@@ -432,6 +454,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     }
     if (c->version < 3) steadyTimes(*c);
     if (c->version < 10) repairSeats(*c);
+    repairRebase(*c);
     extendTracks(*c);
     c->objects = 0;
     for (const auto& t : c->tracks) c->objects += t.type == 2;

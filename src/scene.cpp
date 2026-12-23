@@ -314,6 +314,15 @@ static void catchLook(Actor& a, const V3& was, const V3& put, float t) {
     logf("jcatch: person %d (the pose slot %d) off its recording at clip %.2f s: the entity %.3f m from where the mod put it the tick before (%+.2f %+.2f %+.2f); the bones of its skeleton against the recording: bone %u %.3f off, bone %u turned %.0f°; the root %.3f off; the farthest: %u %.2f, %u %.2f, %u %.2f, %u %.2f; %u bones looked at",
          a.track, a.pose, (double)t, (double)away, (double)off.x, (double)off.y, (double)off.z, d.boneP, (double)d.dp, d.boneQ, (double)d.dq, (double)d.rootOff,
          d.top[0], (double)d.topD[0], d.top[1], (double)d.topD[1], d.top[2], (double)d.topD[2], d.top[3], (double)d.topD[3], d.compared);
+    if (d.offN) {  // which bones: moved (m) and turned (°); -1 where the one is not recorded
+        std::string list;
+        for (uint32_t k = 0; k < d.offN && k < 24; k++) {
+            char one[64];
+            snprintf(one, sizeof one, "%s%u(%.2f m, %.0f°)", k ? ", " : "", d.off[k], (double)std::max(0.f, d.offP[k]), (double)std::max(0.f, d.offQ[k]));
+            list += one;
+        }
+        logf("jcatch:   the bones off, %u%s: %s", d.offN, d.offN > 24 ? " (the first 24)" : "", list.c_str());
+    }
     logf("jcatch:   the last ticks (clip time; the entity off where it was put, x y z; the worst bone, m; the worst turn, °; the root, m):");
     for (uint32_t j = a.tickN < 12 ? 0 : a.tickN - 12; j < a.tickN; j++) {
         const Actor::Tick& q = a.tick[j % 16];

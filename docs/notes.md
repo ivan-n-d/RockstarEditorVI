@@ -980,3 +980,51 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   `clipAt`, set by `setReplay`). `jstack [n]`: the next n askings of bodies that replay, their ways up as RVAs, a way once with its
   count. `jconv [n]`: the next n conversion jobs: a line for each of a body that replays (whether its `+0x28` or `+0x30` is the
   frame its pose job last posed or its bones), and their ways up. Nothing of build 74 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 74): the sinking is gone for everybody but one woman, whose legs are still under the ground**
+  (by her picture: other shoes than the recording's, boots where there were sandals: the outfit of another session, task 8). The sitting
+  one is right. All three commands were given; the jerks are as before; the frame of the ragdoll's start (only the head above the
+  ground) stayed, as it was not touched.
+- **`jsync` (person 5, walking, 3 s):** every tick of the mod gets its pose job 2 to 10 ms later with the same sample of the recording
+  (number and clip time alike, 89 ticks and 90 jobs); the ticks are even (33 ms). The pose and the place of a body go in step: no skew
+  between them. The frame number read at `game+0xABBEEF40` came out 0 all along: not a frame counter as read here, or not one that
+  goes on in the editor. And: in those 3 s the engine did not ask once where the bones of that body are.
+- **`jstack` (300 askings in 0.87 s, of bodies that replay): two ways up.** 225: `4DA5670` (the caller of the pose routine) < `4DA4D50`
+  < `4DA4C60` < **`4DA45D0`** < `3D8AB10` < `3D8A7D0` < `2570310` < `221C1F0` < `2215EA0`; 73: the expressions job `2BB4390` <
+  `221C1F0` < `2215EA0`. So the askings are `0x4DA45D0`: a ped's maintenance in a job. It clears a flag of the record, may go a way
+  of probes (`4DA4AE0`), and unless the animation component's `+0x119` bit 3 is clear and the flag was clear, goes through the
+  objects bound to the ped's skeleton (`4DA4C60`: count at skeleton `+0xC`, pointers at `+0x10 + 8*i`, each with its virtual `+0x10`
+  given the animation component's frame at `+0x18`): an object poses a scratch skeleton of its own (at its `+0x60`: `4DA4D50` calls
+  `4DA5670` with the frame and rebuilds the object transforms with `4DA4DB0`). The physics shape of a body and its cloth are among
+  those objects, by the look of it; with `pose_copies` on they read the recording, off they read the stand-in's idle: the sinking of
+  build 72. They ask of some bodies and not of others (none of person 5 in 3 s).
+- **What `jcatch` showed in 73 and 74, read tick by tick (the tables of a body's bad moment):** the bones that go off are single
+  ticks: ten ticks at 0, one tick with a bone turned 12 to 170 degrees or moved 0.14 to 5.6 m, then 0 again. The bones: 17, 40 to 46,
+  50 to 72, 87 in bodies of 95 to 131 bones, 197, 404, 570 in big ones: by the skeleton's order the arms, the hands and the fingers
+  (and in big bodies the face and the cloth). In the middle of the clip 20 to 38 % of the looks of some bodies were off. The root's
+  own "off" in those lines is against the sample of the tick (a frame of motion in it), not an error.
+- **The user's word on it (2026-12-24): the hands are not captured.** Right, and it is task 2: the hands and the face are laid over
+  the base pose after the pose routine, where the mod captures; the recording has the base pose only, and a stand-in gets the
+  engine's own layer for its hands, which jerks. The player's own layer agrees with what was recorded on him: smooth. The remedy is
+  Redemption Editor's: take the final skeleton (after every layer) and write it last, over every layer.
+- **The bone data of a skeleton (the image, `4DA4DB0`, `4DA4E20`):** the table at `arr + posed*0x60 + 0x30` has two halves of `posed`
+  words: a bone's entry, and its parent's entry (`-1` for none); `4DA4DB0` rebuilds the object transforms through `4DA4E20` for every
+  bone with an entry: object = parent's object * local (the local at the entry: turn at `+0`, place at `+0x10`, scale at `+0x20`). So
+  the hierarchy can be read from it.
+- **The last step before the drawing:** the job `0x48AB550` is a virtual method (a vtable at `.rdata` around `0x668B400`: `48AB470`,
+  `48AB530`, `48AB550`, `48AB580`, `48AB5D0` ... beside it) that calls `0x55D45C0(+0x28, +0x30, the table at +0x48, the count at
+  +0x50, the flag at +0x58)`. `0x55D45C0(dst, src, ...)`: reads planes of quaternions through `src[0..3]` (four bones at a time,
+  0x20 bytes of each plane), transposes them, clamps to [-1, 1], negates and normalizes, and writes through `dst[0..3]`: a conversion
+  from planes into what the drawing copies read. MinHook makes no trampoline for the job (it starts with `sub rsp,28h` and AVX at
+  once: `MH_ERROR_UNSUPPORTED_FUNCTION` in 74); `0x55D45C0` starts with `sub rsp,0x288`, seven bytes: hooked in 75.
+- **The first frame of a ragdoll, in the clip's numbers (person 8):** the place key at 37.473 s has the origin at 29.668 and the pose
+  key of that time the root at -0.816; at 37.506 the origin is at 28.941 (on the ground) and the pose key still has the root at
+  -0.816; at 37.538 the root is at -0.030. One key of the two that do not match. At the ragdoll's end (40.970) both change in one key.
+  **Build 75:** where the origin jumps by a third of a metre up or down in a frame while the root of the pose stands still, the place
+  key of that frame is left out at the capture (recorder.cpp), and `repairRebase` (clip.cpp) leaves such keys out as clips recorded
+  before are loaded: the place goes on over two frames, with the pose.
+- **Build 75 besides:** at a capture the frame against the skeleton it came from, as that stands at the tick (`pose::afterCapture`):
+  said once for a person whose skeleton has bones other than the captured frame (`pose::Diff::off`: moved more than 5 cm or turned
+  more than 20 degrees), and counted at the end of the recording. `jcatch` says which bones are off at a body's bad tick. `jconv`
+  goes through `0x55D45C0` now, and the timeline of `jsync` has the conversions of its body: where the source and the destination
+  of each lie against the frame its pose job last posed and its bones. Nothing of build 75 seen in game yet.
