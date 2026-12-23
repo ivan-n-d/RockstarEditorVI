@@ -1052,6 +1052,8 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         last = now;
     }
+    static std::vector<std::pair<float, uintptr_t>> near_;  // the people on stage nearest the camera (fupdate)
+    near_.clear();
     double began = nowSec(), placed = 0, posed = 0;
     // one new one a frame: the one needed first, and of those the nearest
     auto need = [&](const Track& tr) {
@@ -1158,6 +1160,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         double t0 = nowSec();
         if (a.pool == Pool::Ped && (g_cfg.actorLodHold || g_cfg.keepVisible)) holdLod(a);
+        if (a.pool == Pool::Ped && g_cfg.forceUpdate && !tr.player) { float d = length(p - cam.pos); if (d < 40.f) near_.emplace_back(d, a.ptr); }
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
@@ -1206,6 +1209,10 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             pose::setReplay(a.pose, layout, g_bones);
         }
         posed += nowSec() - t1;
+    }
+    if (!near_.empty()) {  // the animation of the eight nearest asked of the engine this tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it:
+        std::sort(near_.begin(), near_.end());                          // until build 71 the ask was made once, as a body was made (fupdate)
+        for (size_t i = 0; i < near_.size() && i < 8; i++) lod::askUpdate(near_[i].second);
     }
     g_tick++;
     double done = nowSec();

@@ -10,6 +10,7 @@
 namespace pose {
 std::atomic<uint32_t> calls, captured, replayed;
 std::atomic<uint32_t> earlyBy{0};
+std::atomic<uint32_t> askedUpdate{0};  // lod.cpp: the asks to update a body's animation made since the count began (jrate)
 
 constexpr uint32_t kMostGroups = 56;
 struct Slot {
@@ -33,6 +34,9 @@ struct Slot {
     std::atomic<uint32_t> poses{0};         // the body's pose jobs since the count began (jslots)
     std::atomic<uint8_t> animLod{0};        // the detail its animation object goes by (its record is the body's less 0x38, the byte at +0x10)
     std::atomic<float> hz{0};               // its pose jobs a second (jslots)
+    double stamps[256] = {};               // when its pose jobs ran, the last 256 (jrate: how often, how even)
+    std::atomic<uint32_t> stampN{0};       // how many were taken in all
+    std::atomic<uint32_t> sites[4]{};      // its evaluations of the pose routine by the call of the engine: the pose job, 4DA5670, 2BB4390, 329710
     // The pass of the body (the job trace, 2026-12-23: 7109 passes of 31 bodies): a whole copy fills the pose frame from one
     // buffer of the body (7048), one or two whole copies are made out of the frame into buffers of the body (7047 and 6506), the
     // pose job poses the frame, and a part of it is copied out again. The copies out of the frame are made before the pose job,
@@ -495,6 +499,45 @@ void jslotsStatus() {
     g_slotsSince = now;
     for (int i = 0; i < top; i++) g_slots[i].poses.store(0, std::memory_order_relaxed);
 }
+// ---- jrate: per body how often its pose job ran in the last two seconds and how even that was, and how often another call of the
+// engine posed it since the count began. A stand-in without an animation of its own is posed by the engine about thirty times a
+// second, so whatever it does quickly steps; the player is posed every frame (the user, 2026-12-24).
+static std::atomic<double> g_rateSince{0};
+void rateStatus() {
+    double now = nowSec(), since = g_rateSince.exchange(now, std::memory_order_relaxed);
+    double span = since > 0 ? std::min(10.0, now - since) : 0.0;
+    logf("the bodies' pose jobs in the last 2 s, and other calls of the engine's pose routine since the count began (%.1f s ago):", span);
+    logf("  %5s %7s %7s %7s %7s %7s   %s", "slot", "in 2 s", "med ms", "max ms", ">45 ms", "of late", "other calls: 4DA5670, 2BB4390, 329710");
+    int top = g_top.load(std::memory_order_acquire), said = 0;
+    for (int i = 0; i < top && said < 14; i++) {
+        Slot& s = g_slots[i];
+        uint32_t n = s.stampN.load(std::memory_order_relaxed);
+        if (!n) continue;
+        uint32_t cnt[256];
+        uint32_t k = 0;
+        for (uint32_t j = 0; j < 256 && j < n; j++) {
+            double at = s.stamps[(n - 1 - j) & 255];
+            if (at < now - 2.0) break;
+            cnt[k++] = (uint32_t)((now - at) * 1000.0);
+        }
+        if (k < 2) continue;
+        // the intervals: between passes in order of time
+        uint32_t gaps[255], g = 0;
+        for (uint32_t j = 0; j + 1 < k; j++) {
+            uint32_t d = cnt[j] - cnt[j + 1];
+            if (d > 0 && d < 10000) gaps[g++] = d;
+        }
+        std::sort(gaps, gaps + g);
+        uint32_t med = g ? gaps[g / 2] : 0, mx = g ? gaps[g - 1] : 0, over = 0;
+        for (uint32_t j = 0; j < g; j++) over += gaps[j] > 45;
+        uint32_t o[3];
+        for (int q = 0; q < 3; q++) o[q] = s.sites[q + 1].exchange(0, std::memory_order_relaxed);
+        s.sites[0].store(0, std::memory_order_relaxed);
+        said++;
+        logf("  %5d %7u %7u %7u %7u %7.0f   %u, %u, %u%s", i, k, med, mx, over, (double)(k / 2.0), o[0], o[1], o[2], i == 0 ? "  (the first slot: the player's, as a rule)" : "");
+    }
+    logf("  the engine asked to update the animation of the people on stage: %u times (fupdate)", askedUpdate.load());
+}
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
     return role >= 0 && role < 5 ? names[role] : "?";
@@ -670,6 +713,7 @@ static uintptr_t hkPoseJob(uintptr_t job) {
             if (perf) s->owner.store(perf - 0xB0, std::memory_order_relaxed);
             g_jobs[0].fetch_add(1, std::memory_order_relaxed);
             s->poses.fetch_add(1, std::memory_order_relaxed);
+            s->stamps[s->stampN.fetch_add(1, std::memory_order_relaxed) & 255] = nowSec();
             if (g_countSince.load(std::memory_order_relaxed) == 0) g_countSince.store(nowSec(), std::memory_order_relaxed);  // before the first count: from the first pass
             if (perf) {  // the detail its animation object goes by: the jobs of a pass are made by it (0x74780 reads it at +0x10 of the object)
                 uintptr_t anim = perf - 0xB0 - 0x38;
@@ -911,6 +955,11 @@ static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
     calls.fetch_add(1, std::memory_order_relaxed);
     if (g_top.load(std::memory_order_relaxed)) {
         Slot* s = find(st);
+        if (s) {  // by which call of the engine: the pose job stamps its own passes (jrate), the other three are counted here
+            uint32_t rva = (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base);
+            for (int k = 0; k < 4; k++)
+                if (kPoseSites[k] == rva) { s->sites[k].fetch_add(1, std::memory_order_relaxed); break; }
+        }
         bool kindred = false;
         if (!s && g_cfg.poseCopies) { s = findKindred(st, (uintptr_t)frame); kindred = s != nullptr; }
         if (g_traceOn.load(std::memory_order_relaxed)) {

@@ -259,6 +259,7 @@ static void command(const std::string& line) {
         logf("the recording into the copies a pass makes out of the pose frame: %s", on == 2 ? "before the copies too (by the table of the pass before: the test)" : on == 1 ? "at the pose job, by the frame's own table" : "off");
     }
     else if (c == "jslots") pose::jslotsStatus();
+    else if (c == "jrate") pose::rateStatus();
     else if (c == "lodnear") { int on = 1; i >> on; g_cfg.lodNearOnly = on != 0; logf("a body the engine poses at detail 2 or 3 is let to the engine's own detail: %d", on != 0); }
     else if (c == "ffocus") { int on = 1; i >> on; g_cfg.followFocus = on != 0; logf("the engine's focus follows the camera of the editor: %d", on != 0); }
     else if (c == "animlod") { int on = 0; i >> on; lod::animLodOn = on != 0; logf("the detail of the animation object of a body on stage held at 0: taken out (with it at 0 the engine ran a job for bodies held that went down, build 65): nothing is done"); }
@@ -287,7 +288,7 @@ static void command(const std::string& line) {
     else if (c == "vis") { int on = 0; i >> on; g_cfg.keepVisible = on != 0; logf("the people recorded and on stage stamped \"seen this frame\": %d", on != 0); }
     else if (c == "pcopies") { int on = 0; i >> on; g_cfg.poseCopies = on != 0; logf("the recording's pose in the engine's copies of the body's bones: %d", on != 0); }
     else if (c == "vlod") { float x = 0; i >> x; g_cfg.vehicleLod = x; scene::relodVehicles(); }
-    else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; logf("the animation of the people on stage asked to be updated every tick: %d", on != 0); }
+    else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; if (on) pose::rateStatus(); logf("the animation of the eight people on stage nearest the camera asked to be updated every tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it: %d (jrate says how often each is posed)", on != 0); }
     else if (c == "lodafter") { int on = 0; i >> on; g_cfg.lodAfter = on != 0; logf("the LOD made 0 where the engine hands it to the skeleton: %d", on != 0); }
     else if (c == "gtrace") { std::string a; float t = 3; i >> a >> t; lod::guardTrace(strtoull(a.c_str(), nullptr, 16), t); }
     else if (c == "lodw") { float t = 3; i >> t; lod::writers(t); }

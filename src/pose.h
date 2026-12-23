@@ -1,6 +1,7 @@
 // Body poses: read from and written into the animation frame the game poses a skeleton from.
 #pragma once
 #include "common.h"
+#include "lod.h"
 
 namespace pose {
 enum : uint8_t { kNone = 0, kDefault = 1, kValue = 2 };  // what a bone's channel holds
@@ -42,6 +43,7 @@ void trace(float seconds);  // the dev command "ptrace": for that long counts wh
 extern std::atomic<uint32_t> calls, captured, replayed;  // counters for the log
 extern std::atomic<uint32_t> earlyBy;     // how often the recording went into a pose frame before the copies were made out of it
 extern std::atomic<int> earlyOn;          // earlyc: 1 the commit at the pose job (the default), 2 before the copies too (the test), 0 off
+extern std::atomic<uint32_t> askedUpdate;      // lod.cpp: the asks to update a body's animation since the count began
 extern std::atomic<uint32_t> g_badBones;       // passes whose skeleton held a value that is no number or too large
 extern std::atomic<uint32_t> animLodFixed;     // the detail of an animation object set back to 0 (lod.cpp)
 void farLet();                                 // scene.cpp, for each person on stage let to the engine's own detail (jslots says and resets)
@@ -49,6 +51,7 @@ int animDetail(int slot);                   // the detail the body's animation o
 uintptr_t bodyOf(int slot);                   // the record of the body a job of the slot's names itself by, 0 when none
 void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)
 void jslotsStatus();                          // the dev command "jslots"
+void rateStatus();                            // the dev command "jrate"
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
 extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged

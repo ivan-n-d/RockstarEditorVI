@@ -852,3 +852,18 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   again" (`IS_PED_IN_WRITHE`, asked by the brain's check `inert()` of a stand-in just made and being dressed) and the end of the
   log. Never seen in a session that dressed nobody. The cause is not shown; the check is not made of a body two seconds old or one
   being dressed since build 70.
+
+- **Seen in game by the user (2026-12-24, build 70): no crash; everybody takes its own seat, and rewinding changes nothing of it.** The
+  animations are jerky all the same, and not only in a car: stand-ins are a little twitchy as they stand or walk, and any quick
+  motion of theirs (sitting down on the ground, crouching, getting into a car) is ragged. The player is smooth ("perhaps a micro-jerk,
+  not to be seen").
+- **The thought of the moment:** the engine poses a stand-in, which has no animation of its own, about thirty times a second at its
+  own uneven cadence (a pass with a pose job only when the body's `+0xd5 & 1` says there is something to pose: `0x48ADBA0`), and
+  the player every frame: so whatever a stand-in does quickly steps. The ask of the engine to update a body's animation
+  (`force_update`, `lod::askUpdate`: as FORCE_PED_AI_AND_ANIMATION_UPDATE asks) was made once, when a body was made (`hold()`), and
+  never a tick again on playback: the note of 2026-23 that it "gave no more evaluations a second" was of a free camera on bodies at
+  detail 3 (the focus left behind) and of an ask made once.
+- **Build 71:** `fupdate 1` asks it every tick for the eight stand-ins nearest the camera (off by default). `jrate` says per body how
+  often its pose job ran in the last two seconds and how even (the median and the longest interval, those over 45 ms), and how
+  often another call of the engine's pose routine (4DA5670, 2BB4390, 329710) posed it since the count began; the first slot is the
+  player's, as a rule. Nothing of build 71 seen in game yet.

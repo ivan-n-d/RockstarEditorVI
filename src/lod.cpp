@@ -110,7 +110,10 @@ void askUpdate(uintptr_t ped) {
     if (!rd8(c1 + 0xE5A, a) || !rd8(c1 + 0xE60, b)) return;
     wr8(c1 + 0xE5A, uint8_t(a | 4));
     wr8(c1 + 0xE60, uint8_t(b | 0x10));
-    __try { game::fn<void (*)(uintptr_t)>(S_ANIM_REQUEST.rva)(c1); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try {
+        game::fn<void (*)(uintptr_t)>(S_ANIM_REQUEST.rva)(c1);
+        askedUpdate.fetch_add(1, std::memory_order_relaxed);  // pose::askedUpdate, said by jrate
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 // Where the LOD really comes from: the engine keeps a body's detail state apart and copies it into the component
 // (game+0x55B53D0) about nine times a second; dst+0x78 is the LOD byte. Right after the copy, on the engine's own thread, the LOD of
