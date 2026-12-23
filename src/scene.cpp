@@ -54,8 +54,10 @@ struct Actor {
     float seatKey = -1;                 // the doing it was seated for
     int seatTries = 0;
     int seatDrift = 0;                  // how often it was found away from where the recording has it, and told of
-    double seatAt = 0;
+    double seatAt = 0;                   // when it is asked for the seat again
+    double seatedAt = 0;                 // when the game took it into the seat
     float seatSaid = -1.f;              // the key of the recording last said of as naming a vehicle far from the person
+    float seatSaid2 = -1.f;             // the key last said of as one the game would not seat it for
     double carrying = -100;             // vehicles: when somebody was last seated in it by the game
     int carried = 0;                    // and how often it was placed by the game's own command for that
     int brainSaid = 0;                  // how often the log told of its stopped brain
@@ -190,6 +192,9 @@ static void holdLod(Actor& a) {
 // tick: one that began to walk, run, shoot or fight has its tasks cleared at once.
 static int g_brainsStopped = 0;
 static void inert(Actor& a) {
+    // A body just made, or one the game is dressing again, is asked of nothing yet: in a clip of the same session (2026-12-24,
+    // 22 stand-ins dressed) IS_PED_IN_WRITHE faulted on one, and the game went down
+    if (nowSec() - a.born < 2.0 || (a.dress.state > 0 && a.dress.state < 3)) return;
     Ent h = handleOf(a.ptr);
     const char* what = call<bool>(N::IS_PED_SHOOTING, h) ? "shooting" : call<bool>(N::IS_PED_RUNNING_MELEE_TASK, h) ? "in a fight" : call<bool>(N::IS_PED_IN_COMBAT, h, Ent{}) ? "in combat"
                    : call<bool>(N::IS_PED_RUNNING, h) ? "running" : call<bool>(N::IS_PED_WALKING, h) ? "walking" : call<bool>(N::IS_PED_IN_WRITHE, h) ? "in writhe" : nullptr;
@@ -374,12 +379,13 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
             if (o.track == k->vehicle) { v = &o; break; }
     Ent vh = v && v->ptr && v->dressed ? handleOf(v->ptr) : Ent{};
     if (!want || !vh) {
-        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; }
+        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; a.seatTries = 0; a.seatSaid2 = -1.f; }
         return false;
     }
     if (a.seated) {
         if (call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false)) { v->carrying = nowSec(); return true; }
-        a.seated = false;
+        a.seated = false;  // out of the seat: the game's doing, or a piece of the recording before it
+        a.seatTries = 0;
     }
     {  // the recording has the vehicle by the person: where it is put, the person is; otherwise it would be drawn out of its place and back
         V3 w;
@@ -393,19 +399,30 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
             return false;
         }
     }
-    if (a.seatKey != k->t) { a.seatKey = k->t; a.seatTries = 0; }  // another piece of the recording: the seat as recorded again
+    if (a.seatKey != k->t) { a.seatKey = k->t; a.seatTries = 0; a.seatSaid2 = -1.f; }  // another piece of the recording: the seat as recorded again
     double now = nowSec();
     if (now < a.seatAt) return false;
-    a.seatAt = now + 1.0;
-    int s = a.seatTries >= 2 ? -2 : k->seat;
+    // The seat as recorded, and no other: asked for six times over three seconds (the game needs a moment after a body was taken
+    // out of a seat, as a piece of the recording rewound does). Until build 70 the third try took "the first free seat", and so it
+    // stayed for that piece of the recording: the driver on the passenger's seat (the user, 2026-12-24).
+    if (a.seatTries >= 6) {
+        if (a.seatSaid2 != k->t) {
+            a.seatSaid2 = k->t;
+            logf("person %d: the game would not seat it in seat %d of vehicle %d at %.2f s: left on foot", a.track, k->seat, k->vehicle, t);
+        }
+        return false;
+    }
+    a.seatAt = now + 0.5;
+    int s = k->seat;
     a.seatTries++;
+    call(N::FREEZE_ENTITY, h, false);  // the seat is to hold it
     call(N::SET_PED_INTO_VEHICLE, h, vh, s);
     a.seated = call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false);
     if (a.seated) {
-        call(N::FREEZE_ENTITY, h, false);  // the seat holds it now
+        a.seatedAt = now;
         v->carrying = now;
         if (g_cfg.diagnostics) logf("person %d: put into seat %d of vehicle %d at %.2f s", a.track, s, k->vehicle, t);
-    } else if (g_cfg.diagnostics && a.seatTries >= 3) logf("person %d: the game would not seat it in vehicle %d (seat %d)", a.track, k->vehicle, s);
+    }
     return a.seated;
 }
 
@@ -1145,13 +1162,20 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
-            V3 at;
-            Quat toward;
-            transformOf(a.ptr, at, toward);
-            float drift = length(at - p);
-            if (drift > 0.3f) {
-                setTransform(a.ptr, p, q, drift > 5.f);
-                if (drift > 1.f && ++a.seatDrift <= 2) logf("person %d: seated in vehicle %d, but %.1f m from where the recording has it: placed there too", a.track, tr.stateAt(t) ? tr.stateAt(t)->vehicle : -1, drift);
+            // The place of the body is looked at half a second after the game took it into the seat (before that it still reads
+            // where the body stood by the door: 1.1 to 1.5 m from the seat), and the body is put where the recording has it only when
+            // it is 5 m and more away. Until build 70 every body seated was put there by hand at once, which drew it out of the seat,
+            // and it was seated again half a second to a second later: its pose went from the game's to the recording's and back
+            // (the jerky getting in of the user, 2026-12-24).
+            if (nowSec() - a.seatedAt > 0.5) {
+                V3 at;
+                Quat toward;
+                transformOf(a.ptr, at, toward);
+                float drift = length(at - p);
+                if (drift > 5.f) {
+                    setTransform(a.ptr, p, q, true);
+                    if (++a.seatDrift <= 2) logf("person %d: seated in vehicle %d, but %.1f m from where the recording has it: put there", a.track, tr.stateAt(t) ? tr.stateAt(t)->vehicle : -1, drift);
+                }
             }
             if (g_tick % 15 == 0 && !call<bool>(N::IS_ENTITY_VISIBLE, handleOf(a.ptr))) call(N::SET_ENTITY_VISIBLE, handleOf(a.ptr), true);  // shown again, should the game hide it with its vehicle
             a.last = p;

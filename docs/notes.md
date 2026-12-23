@@ -830,3 +830,25 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   put right, each by five tracks, the right vehicle 0.4 to 1.2 m from the person. And a person is put into a seat only where the recording
   has the vehicle within 8 m of it (`seat()`: "left on foot" otherwise): never drawn out of its place and back again. The user has
   deleted his clips and records new ones; nothing of build 69 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, builds 69 and 70): the person vanishing on getting into a car is gone.** Two things of the seating
+  were left: the getting in is jerky ("as if the body changed poses for microseconds"), and after the clip was rewound a little the
+  driver took the passenger's seat and the passenger the same.
+- **The log of the second session told both.** "person 4: put into seat -1 of vehicle 23 at 19.37 s", and at once "seated in vehicle
+  23, but 1.3 m from where the recording has it: placed there too" (person 9 at the clip's start: 1.5 m; person 5: 2.2 m): the
+  body's place is read in the tick the game was asked to seat it, before the game has moved it from the door into the seat; the mod
+  put it where the recording had it by hand (`setTransform`), which drew it out of the seat; when `IS_PED_IN_VEHICLE` said no, it was
+  seated again (the cadence was a second), and so round: the game's pose in the seat, the recording's pose by the door, the game's.
+  And on the third try of a piece of the recording `seatTries >= 2` took "the first free seat" (-2), and `seatTries` was not begun
+  again for a key of the same time after a rewind: "person 4: put into seat -2 of vehicle 23" again and again, "person 5: the game
+  would not seat it in vehicle 23 (seat -2)". The clip itself is sound: 30 pose keys a second through the getting in, one layout, no
+  bone's place going A, B, A between three keys (`flicker.py` in the research folder).
+- **Build 70:** the place of a body seated is looked at half a second after the game took it into the seat, and the body is put where
+  the recording has it only when it is 5 m and more away (a vehicle with somebody in it is placed by the game's own command from
+  then on, which carries a body along). The seat as recorded is asked for, six times over half a second each, and no other; the body
+  is unfrozen before it is asked; the tries begin again when the body leaves a seat or the piece of the recording changes.
+- **The first session: the game went down as a clip of the same session was put on stage** (22 stand-ins to be dressed). No report of
+  it: neither larp's crashes.log nor Windows'. The last the mod said: "native 0xD91829BF21492ADE faulted (0xC0000005): not asked
+  again" (`IS_PED_IN_WRITHE`, asked by the brain's check `inert()` of a stand-in just made and being dressed) and the end of the
+  log. Never seen in a session that dressed nobody. The cause is not shown; the check is not made of a body two seconds old or one
+  being dressed since build 70.
