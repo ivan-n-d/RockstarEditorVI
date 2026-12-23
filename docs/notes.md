@@ -940,3 +940,43 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
     default: an experiment.
   - `actor_ragdoll=0` in the user's config.ini (the experiment of build 44 gave nothing, and after the kick the game could throw the stand-in
     down by physics under the recorded pose). Nothing of build 73 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 73): `aik 0` and `aik 2` changed nothing: all jerk as before. And: "when she was kicked she fell by
+  ragdoll and the body was right; as soon as the ragdoll ended she sank again, as if her zero point were a little below the ground";
+  the feet of stand-ins are almost always a little under the ground; they twitch a little at rest; the player is fine.** The IK
+  experiment is void: the component the mod found by `0x531DDB0` (as the core of SET_PED_LEG_IK_MODE does) is not the IK one on
+  stand-ins: its `+0x648` read as text (`Char`, `COST`, `den_`), and the native's two bits went there. Taken out in 74. What the
+  component of that type index is on a ped made by a script is not known.
+- **What `jcatch` said (the log of build 73, 25 windows of 2 s):**
+  - the entity is always where the mod put it the tick before (`0.00 m`; a seated one 0.13 and 0.18 now and then): the engine
+    moves no body after the tick;
+  - the skeleton as it stands at the tick is the recording: the root 0.00 to 0.01 off for most bodies in most windows (0.04 to 0.07
+    on two, 0.09 at the start of the clip, before the first write);
+  - what differs after the write: the bones of feet and shins (40 to 68 in bodies of 95 to 131 bones) turned 12 to 67 degrees with
+    their places within millimetres; and the last bones of big bodies (534 to 595) far off now and then (0.1 to 31 m, 174 to 179
+    degrees) on stand-ins and on the player alike: bones a simulation drives, and a measure of the comparison itself.
+  - So neither the placing nor the write is what jerks or sinks a body: what the engine lays over them, or reads of them, is.
+- **The sinking is the regression of build 72.** The user spoke of it first with 72 ("и вот ещё момент"), never before. In 72
+  `pose_copies` was put off: the engine's other evaluations of a body's bones (`4DA5670` and its kin, 35 to 95 a second on
+  stand-ins and never on the player: `jrate`) stopped getting the recording and saw the stand-in's own idle pose, a standing one.
+  What a body stands on in the engine goes by those askings: a stand-in came out placed as a standing one: the feet a little under
+  the ground, a sitting one sunk by the step, one lying after a ragdoll under the kerb, and one in a ragdoll (the origin on the
+  ground, the root at it) right. The player has no such askings: right all along. **Build 74: `pose_copies` on again** (the default and
+  `config.ini`). The jerks stayed with it off, so they are not these askings' doing alone: `jsync`, `jstack` and `jconv` are to tell.
+- **The askings in the image:** `0x4830690`, `0x482A800` and `0x53DD470` are virtual methods of the animation component (vtables at
+  `.rdata` `0x66804B0`: `482A800` at `+0x18`, and `0x6680538`: `4830690` at `+0x28`, `4830850` at `+0x30`), with no direct callers;
+  `0x35B3B30` (which calls `35B6940`) and `0x7DFEC0` (which calls `53DD470`) are virtual too. `tools\ptrs.py <rva>...` finds where
+  the image holds pointers to a function, in every section (x.py's find scans the code only). `0x4DA4C60` (which calls `4DA4D50`)
+  is called from `0x48B4530`, `0x48B4960` (the scheduler's kin) and `0x4DA45D0`.
+- **The conversion job `0x48AB550`** (the last step before the drawing copies: a page guard showed them filled by what it calls,
+  `0x55D45C0`): a job of the pose job's shape, `+0x28` and `+0x30` two things, the table `+0x48`, a count `+0x50`, a flag `+0x58`;
+  `0x55D45C0` transposes planes of quaternions, clamps them to [-1, 1], negates and normalizes: a conversion by a table from the
+  frame into what the drawing reads. Its own table is at `.rdata` `0x668B410` with `48AB470`, `48AB530`, `48AB580` ... beside it.
+  Hooked in 74 for `jconv` only.
+- **Build 74:** `pose_copies` on; the IK experiment out; `jsync [seconds] [track]`: the timeline of the stand-in on foot nearest the
+  camera that replays (or of that track): a line a tick (the wall clock, the engine's frame number `game+0xABBEEF40`, the clip time,
+  the sample's number and the place), a line a pose job of it (the sample it read), a line an asking where its bones are (the
+  sample it read, the place in the engine it came from); the slot keeps the number and the clip time of its sample (`sampleSeq`,
+  `clipAt`, set by `setReplay`). `jstack [n]`: the next n askings of bodies that replay, their ways up as RVAs, a way once with its
+  count. `jconv [n]`: the next n conversion jobs: a line for each of a body that replays (whether its `+0x28` or `+0x30` is the
+  frame its pose job last posed or its bones), and their ways up. Nothing of build 74 seen in game yet.

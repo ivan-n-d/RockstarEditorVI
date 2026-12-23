@@ -234,59 +234,27 @@ static void inert(Actor& a) {
 }
 int brainsStopped() { return g_brainsStopped; }
 // The dev commands arag, atask, ainv: what hold() does with a person's ragdoll, tasks and events, and life, told to the people on stage now
-// ---- the IK of a person's own -------------------------------------------------------------------------------------------
-// The leg IK of the engine plants the feet where it probes the ground and moves the pelvis to let them reach. Its component is
-// found by the id at +0x9C (game+0x531DDB0); its state at +0x648 (0 off, 1 to 3 at work) is what SET_PED_LEG_IK_MODE writes (its
-// core, game+0x4BE0C50), and bit 0 of its flags at +0x5A8 is set by a task of the person while it runs (game+0x360E020,
-// game+0x11B29E0): the gating of the IK (game+0x316100, game+0x51D3360) stops at either. A person recorded had such a task (the
-// one of sitting on a step, by the look of it); its stand-in has none, and the IK goes on over the recorded pose: a woman sitting
-// on a step came out sunk by the step's height (2026-12-24, the user's pictures), as if her pelvis were lowered that her feet
-// reached the lower pavement. An experiment until seen in game: the dev command "aik".
-static std::atomic<int> g_ikHow{1};  // 1 as the game has it; 0 off by the native; 2 off, and the task's flag set by hand every tick
-static uintptr_t ikComponent(uintptr_t ped) {  // as the core of SET_PED_LEG_IK_MODE finds it
-    static int ready = -1;
-    if (ready < 0) ready = game::siteOk(S_IK_COMPONENT) ? 1 : 0;
-    if (!ready || !ped) return 0;
-    __try { return game::fn<uintptr_t (*)(uint32_t)>(S_IK_COMPONENT.rva)(rd<uint32_t>(ped + 0x9C)); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-}
-static bool ikState(uintptr_t ped, uint32_t& state, uint32_t& flags) {  // the component's state and flags, read under a guard
-    state = flags = 0;
-    uintptr_t c = ikComponent(ped);
-    return c && safeRead((const void*)(c + 0x648), &state, 4) && safeRead((const void*)(c + 0x5A8), &flags, 4);
-}
-static void ikOf(uintptr_t ped, Ent h, int how) {
-    if (how == 1 || !ped) return;
-    if (h && nativeHandler(N::SET_PED_LEG_IK_MODE)) call(N::SET_PED_LEG_IK_MODE, h, 0);
-    if (h && nativeHandler(N::SET_PED_CAN_ARM_IK)) call(N::SET_PED_CAN_ARM_IK, h, false);
-    if (h && nativeHandler(N::SET_PED_CAN_HEAD_IK)) call(N::SET_PED_CAN_HEAD_IK, h, false);
-    if (how == 2) {
-        uintptr_t c = ikComponent(ped);
-        __try { if (c) *(uint8_t*)(c + 0x5A8) |= 1; } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    }
-}
-void ikOnStage(int how) {
-    g_ikHow.store(how, std::memory_order_relaxed);
-    g_cfg.actorNoIk = how != 1;
-    int n = 0;
-    uint32_t state = 0, flags = 0;
-    bool got = false;
+// The dev command "jsync": the timeline of one body for that long: every tick of the mod (the clip time, the place), every pose
+// job of it and every time the engine asks where its bones are (the sample of the recording each read, the engine's frame number),
+// by the wall clock: in which order the engine asks, poses and draws, and whether what poses a body and what places it read
+// one and the same sample. The stand-in on foot nearest the camera that replays, or that track's.
+int syncStart(double seconds, int track) {
+    float best = 1e9f;
+    V3 cam = cameraPos();
+    Actor* chosen = nullptr;
     for (auto& a : g_actors) {
-        if (!a.ptr || !alive(a) || a.pool != Pool::Ped || !g_clip || g_clip->tracks[a.track].player) continue;
-        Ent h = handleOf(a.ptr);
-        if (how == 1) {  // on again, as the game has it
-            if (h && nativeHandler(N::SET_PED_LEG_IK_MODE)) call(N::SET_PED_LEG_IK_MODE, h, 1);
-            if (h && nativeHandler(N::SET_PED_CAN_ARM_IK)) call(N::SET_PED_CAN_ARM_IK, h, true);
-            if (h && nativeHandler(N::SET_PED_CAN_HEAD_IK)) call(N::SET_PED_CAN_HEAD_IK, h, true);
-        } else ikOf(a.ptr, h, how);
-        if (!got) got = ikState(a.ptr, state, flags);
-        n++;
+        if (!a.ptr || a.pool != Pool::Ped) continue;
+        const Track& tr = g_clip->tracks[a.track];
+        if (track < 0 ? (tr.player || a.seated || a.pose < 0 || !pose::replaying(a.pose)) : a.track != track) continue;
+        V3 at;
+        Quat q;
+        transformOf(a.ptr, at, q);
+        float d = length(at - cam);
+        if (d < best) { best = d; chosen = &a; }
     }
-    logf("the people on stage: the IK of their own %s (%d people told%s)",
-         how == 1 ? "on again, as the game has it (aik 1)" : how == 2 ? "off, by the native and with the task's flag set by hand every tick (aik 2)" : "off: SET_PED_LEG_IK_MODE 0, arm and head IK off (aik 0)", n,
-         how == 1 ? "" : "; told again every tick while it is off");
-    if (n) logf("  the first one's IK component: %s", got ? "read" : "not found (the function that finds it is not what this mod expects)");
-    if (got) logf("  its state %u (0 off, 1 to 3 at work), its flags 0x%03X", state, flags);
+    if (!chosen || chosen->pose < 0) return -1;
+    pose::syncBegin(chosen->pose, seconds);
+    return (int)chosen->track;
 }
 // ---- jcatch: what the engine does to a body after the mod's tick -----------------------------------------------------------
 // The mod places a body and puts its pose up at its tick, early in the frame; what the engine makes of it after that is drawn.
@@ -317,7 +285,7 @@ void catchArm(double seconds) {
     g_catchNext = 0;
     g_catchOn = false;
     catchReset();
-    logf("jcatch: on for %.0f s: a body found off its recording is said of (where the engine left it, the bones of its skeleton, its root); aik 0 turns the leg IK of the stand-ins off, aik 1 on again", seconds);
+    logf("jcatch: on for %.0f s: a body found off its recording is said of (where the engine left it, the bones of its skeleton, its root)", seconds);
 }
 static void catchLook(Actor& a, const V3& was, const V3& put, float t) {
     pose::Diff d;
@@ -343,11 +311,9 @@ static void catchLook(Actor& a, const V3& was, const V3& put, float t) {
     if (now - a.tickDump < 3.0 || g_catchDumps.load(std::memory_order_relaxed) >= 48) return;
     a.tickDump = now;
     g_catchDumps.fetch_add(1, std::memory_order_relaxed);
-    uint32_t state = 0, flags = 0;
     logf("jcatch: person %d (the pose slot %d) off its recording at clip %.2f s: the entity %.3f m from where the mod put it the tick before (%+.2f %+.2f %+.2f); the bones of its skeleton against the recording: bone %u %.3f off, bone %u turned %.0f°; the root %.3f off; the farthest: %u %.2f, %u %.2f, %u %.2f, %u %.2f; %u bones looked at",
          a.track, a.pose, (double)t, (double)away, (double)off.x, (double)off.y, (double)off.z, d.boneP, (double)d.dp, d.boneQ, (double)d.dq, (double)d.rootOff,
          d.top[0], (double)d.topD[0], d.top[1], (double)d.topD[1], d.top[2], (double)d.topD[2], d.top[3], (double)d.topD[3], d.compared);
-    if (ikState(a.ptr, state, flags)) logf("jcatch:   its IK component: state %u, flags 0x%03X", state, flags);
     logf("jcatch:   the last ticks (clip time; the entity off where it was put, x y z; the worst bone, m; the worst turn, °; the root, m):");
     for (uint32_t j = a.tickN < 12 ? 0 : a.tickN - 12; j < a.tickN; j++) {
         const Actor::Tick& q = a.tick[j % 16];
@@ -383,10 +349,8 @@ static void catchSummary(float t) {
             if (sk && pose::snapshot(sk) && pose::deviation(a.pose, nullptr, d)) { pdp = d.dp; pdq = d.dq; pb = d.boneP; }
             break;
         }
-    int how = g_ikHow.load(std::memory_order_relaxed);
-    logf("jcatch: clip %.1f s, the last 2 s: %u bodies looked at, %u ticks of %u off their recording; worst: person %d, the entity %.2f m from where it was put, bone %u %.2f off, turned %.0f°; the player, for a measure: bone %u %.2f off, turned %.0f°; %u said of; the IK of the stand-ins %s",
-         (double)t, bodies, bad, looks, g_catchTrack, (double)g_catchOff, g_catchBone, (double)g_catchDp, (double)g_catchDq, pb, (double)pdp, (double)pdq, g_catchDumps.load(),
-         how == 1 ? "as the game has it" : how == 2 ? "off (aik 2)" : "off (aik 0)");
+    logf("jcatch: clip %.1f s, the last 2 s: %u bodies looked at, %u ticks of %u off their recording; worst: person %d, the entity %.2f m from where it was put, bone %u %.2f off, turned %.0f°; the player, for a measure: bone %u %.2f off, turned %.0f°; %u said of",
+         (double)t, bodies, bad, looks, g_catchTrack, (double)g_catchOff, g_catchBone, (double)g_catchDp, (double)g_catchDq, pb, (double)pdp, (double)pdq, g_catchDumps.load());
     catchReset();
 }
 void holdOption(int what, int on) {
@@ -1372,7 +1336,6 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         if (a.pool == Pool::Ped && g_cfg.forceUpdate && !tr.player) { float d = length(p - cam.pos); if (d < 40.f) near_.emplace_back(d, a.ptr); }
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
-        if (a.pool == Pool::Ped && !tr.player && g_cfg.actorNoIk) ikOf(a.ptr, handleOf(a.ptr), g_ikHow.load(std::memory_order_relaxed));  // the experiment aik: told every tick, the engine may put its state back by itself
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
@@ -1418,9 +1381,10 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         pose::Layout layout;
         if (tr.pose.sample(t, g_bones, &layout)) {
             pose::setSkeleton(a.pose, skeletonOf(a.ptr));
-            pose::setReplay(a.pose, layout, g_bones);
+            pose::setReplay(a.pose, layout, g_bones, t);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
+        if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) logf("sync: tick     %.4f frame %u clip %.4f sample %u: put at %.3f %.3f %.3f", nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z);
         posed += nowSec() - t1;
     }
     if (!near_.empty()) {  // the animation of the eight nearest asked of the engine this tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it:

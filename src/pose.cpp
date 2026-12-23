@@ -39,6 +39,8 @@ struct Slot {
     std::atomic<float> hz{0};               // its pose jobs a second (jslots)
     double stamps[256] = {};               // when its pose jobs ran, the last 256 (jrate: how often, how even)
     std::atomic<uint32_t> stampN{0};       // how many were taken in all
+    std::atomic<uint32_t> sampleSeq{0};    // jsync: which sample of the recording the slot holds
+    std::atomic<float> clipAt{-1.f};       // jsync: the clip time of that sample
     std::atomic<uint32_t> sites[4]{};      // its evaluations of the pose routine by the call of the engine: the pose job, 4DA5670, 2BB4390, 329710
     // The pass of the body (the job trace, 2026-12-23: 7109 passes of 31 bodies): a whole copy fills the pose frame from one
     // buffer of the body (7048), one or two whole copies are made out of the frame into buffers of the body (7047 and 6506), the
@@ -638,6 +640,118 @@ bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
     ReleaseSRWLockShared(&s.lock);
     return d.compared > 0;
 }
+// ---- jsync: the timeline of one body (the dev command, scene.cpp) ------------------------------------------------------
+std::atomic<int> g_syncSlot{-1};
+std::atomic<double> g_syncUntil{0};
+void syncBegin(int slot, double seconds) {
+    g_syncSlot.store(slot, std::memory_order_relaxed);
+    g_syncUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    logf("sync: the body in slot %d looked at for %.1f s: a line a tick of the mod, a line a pose job of it, a line a time the engine asks where its bones are (the sample of the recording each read, the engine's frame number)", slot, seconds);
+}
+bool syncOn() { return nowSec() < g_syncUntil.load(std::memory_order_relaxed); }
+bool syncIs(int slot) { return slot >= 0 && slot == g_syncSlot.load(std::memory_order_relaxed) && syncOn(); }
+int syncSlot() { return g_syncSlot.load(std::memory_order_relaxed); }
+uint32_t frameNo() {  // the engine's counter of frames
+    uint32_t f = 0;
+    __try { f = game::rd<uint32_t>((uintptr_t)game::base + 0xABBEEF40); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return f;
+}
+uint32_t sampleOf(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].sampleSeq.load(std::memory_order_relaxed) : 0; }
+
+// ---- jstack, jconv: who asks of a body's bones, and what the last job before the drawing reads ----------------------------------
+// A stack is taken in the hook of the pose routine for every call that is not a pose job's (the engine asking where the bones
+// of a body are: 4DA5670 and its kin, the expressions, 329710) and in the hook of the conversion job (48AB550: the frame by a
+// table into what the drawing reads), for bodies that replay, as long as the command armed it. The places in the engine are
+// logged as RVAs, a way up once with how many times it came.
+struct Chain { uint32_t site; uint8_t n; uint32_t count; uint32_t at[14]; };
+static Chain g_chains[64];
+static uint32_t g_chainN = 0, g_chainOther = 0;
+static SRWLOCK g_chainLock = SRWLOCK_INIT;
+static std::atomic<uint32_t> g_stackLeft{0}, g_convLeft{0};
+static void chainReset() {
+    AcquireSRWLockExclusive(&g_chainLock);
+    g_chainN = 0;
+    g_chainOther = 0;
+    ReleaseSRWLockExclusive(&g_chainLock);
+}
+static void chainLog(const char* what) {
+    AcquireSRWLockExclusive(&g_chainLock);
+    for (uint32_t i = 0; i < g_chainN; i++) {
+        std::string line;
+        for (int k = 0; k < g_chains[i].n; k++) line += (k ? " > " : "") + std::to_string(g_chains[i].at[k]);
+        logf("%s: from %X, %u times: %s", what, g_chains[i].site, g_chains[i].count, line.c_str());
+    }
+    logf("%s: %u ways up; %u of what was taken was not of a body that replays", what, g_chainN, g_chainOther);
+    ReleaseSRWLockExclusive(&g_chainLock);
+}
+static void stackTake(const char* what, uint32_t site, std::atomic<uint32_t>& left) {
+    void* f[32];
+    USHORT n = CaptureStackBackTrace(2, 32, f, nullptr);  // this function and the hook that called it left out
+    Chain c{};
+    c.site = site;
+    uintptr_t lo = (uintptr_t)game::base, hi = lo + 0x8000000;
+    for (USHORT k = 0; k < n && c.n < 14; k++) {
+        uintptr_t a = (uintptr_t)f[k];
+        if (a >= lo && a < hi) c.at[c.n++] = (uint32_t)(a - lo);
+    }
+    AcquireSRWLockExclusive(&g_chainLock);
+    uint32_t i;
+    for (i = 0; i < g_chainN; i++) {
+        const Chain& o = g_chains[i];
+        if (o.site == c.site && o.n == c.n && !memcmp(o.at, c.at, c.n * 4)) { g_chains[i].count++; break; }
+    }
+    if (i == g_chainN && g_chainN < 64) g_chains[g_chainN++] = c;
+    ReleaseSRWLockExclusive(&g_chainLock);
+    if (left.fetch_sub(1, std::memory_order_relaxed) == 1) chainLog(what);
+}
+void stackArm(uint32_t takes) { chainReset(); g_stackLeft.store(takes, std::memory_order_relaxed); logf("jstack: the next %u times the engine asks where the bones of a body that replays are, their ways up are logged (as RVAs)", takes); }
+void convArm(uint32_t takes) { chainReset(); g_convLeft.store(takes, std::memory_order_relaxed); logf("jconv: the next %u conversion jobs (48AB550) of bodies that replay are logged with their ways up (as RVAs)", takes); }
+
+// The conversion job (game+0x48AB550): the frame by a table into what the drawing copies read (a page guard showed them filled
+// by what it calls, game+0x55D45C0). Hooked for the dev command "jconv" only.
+static uintptr_t (*g_origConvJob)(uintptr_t);
+static bool convReady() {
+    static int ready = -1;
+    if (ready < 0) ready = game::siteOk(S_CONVERT_JOB) ? 1 : 0;
+    return ready != 0;
+}
+static uintptr_t hkConvJob(uintptr_t job) {
+    if (g_convLeft.load(std::memory_order_relaxed) > 0 && g_top.load(std::memory_order_relaxed)) {
+        int found = -1;
+        const char* whatA = "other", *whatB = "other";
+        uintptr_t a = 0, b = 0, table = 0;
+        uint32_t count = 0;
+        int8_t flag = 0;
+        __try {
+            a = *(uintptr_t*)(job + 0x28);
+            b = *(uintptr_t*)(job + 0x30);
+            table = *(uintptr_t*)(job + 0x48);
+            count = *(uint32_t*)(job + 0x50);
+            flag = *(int8_t*)(job + 0x58);
+            for (int i = 0; i < g_top.load(std::memory_order_relaxed) && i < kSlots; i++) {
+                Slot& s = g_slots[i];
+                if (!s.replay.load(std::memory_order_relaxed)) continue;
+                uintptr_t jf = s.jobFrame.load(std::memory_order_relaxed), arr = s.arr.load(std::memory_order_relaxed);
+                uintptr_t end = arr + 0x60ULL * s.bones;
+                bool aj = a == jf, bj = b == jf, aa = arr && a >= arr && a < end, ba = arr && b >= arr && b < end;
+                if (!(aj || bj || aa || ba)) continue;
+                found = i;
+                whatA = aj ? "the frame its pose job last posed" : aa ? "its bones" : "other";
+                whatB = bj ? "the frame its pose job last posed" : ba ? "its bones" : "other";
+                break;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        if (found >= 0)
+            logf("conv: the job %p of the body in slot %d: +0x28 %p (%s), +0x30 %p (%s), the table %p (%u), the flag %d", (void*)job, found, (void*)a, whatA, (void*)b, whatB, (void*)table, count, (int)flag);
+        else {
+            AcquireSRWLockExclusive(&g_chainLock);
+            g_chainOther++;
+            ReleaseSRWLockExclusive(&g_chainLock);
+        }
+        stackTake("conv", 0x48AB550, g_convLeft);
+    }
+    return g_origConvJob(job);
+}
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
     return role >= 0 && role < 5 ? names[role] : "?";
@@ -810,6 +924,7 @@ static uintptr_t hkPoseJob(uintptr_t job) {
         const uint16_t* rec = (const uint16_t*)*(uintptr_t*)(job + 0x38);
         Slot* s = frame && rec && st ? find(st) : nullptr;
         if (s) {
+            if (syncIs((int)(s - g_slots))) logf("sync: pose job %.4f frame %u sample %u clip %.4f", nowSec(), frameNo(), s->sampleSeq.load(std::memory_order_relaxed), (double)s->clipAt.load(std::memory_order_relaxed));
             if (perf) s->owner.store(perf - 0xB0, std::memory_order_relaxed);
             g_jobs[0].fetch_add(1, std::memory_order_relaxed);
             s->poses.fetch_add(1, std::memory_order_relaxed);
@@ -1068,6 +1183,13 @@ static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
         }
         bool kindred = false;
         if (!s && g_cfg.poseCopies) { s = findKindred(st, (uintptr_t)frame); kindred = s != nullptr; }
+        if (s) {  // jsync, jstack: an asking where the bones are (not the pose job's call: it has its line of its own)
+            uint32_t rva = (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base);
+            if (rva != kPoseSites[0]) {
+                if (syncIs((int)(s - g_slots))) logf("sync: asked    %.4f frame %u sample %u clip %.4f from %X", nowSec(), frameNo(), s->sampleSeq.load(std::memory_order_relaxed), (double)s->clipAt.load(std::memory_order_relaxed), rva);
+                if (g_stackLeft.load(std::memory_order_relaxed) > 0) stackTake("stack", rva, g_stackLeft);
+            }
+        }
         if (g_traceOn.load(std::memory_order_relaxed)) {
             double until = g_traceUntil.load(std::memory_order_relaxed);
             if (nowSec() > until) { if (g_traceOn.exchange(false)) traceDone(); }
@@ -1109,6 +1231,11 @@ bool install() {
         }
         logf("the copy job of a skeleton, hooked: %s; the pose job: %s", MH_StatusToString(c), MH_StatusToString(d));
         logf("the recording goes into the pose frame of a body held before the copies are made out of it (earlyc 0 turns it off)");
+    }
+    {  // the conversion job, for the dev command "jconv"
+        MH_STATUS c = convReady() ? MH_CreateHook(game::base + S_CONVERT_JOB.rva, (void*)&hkConvJob, (void**)&g_origConvJob) : MH_ERROR_NOT_CREATED;
+        if (c == MH_OK) c = MH_EnableHook(game::base + S_CONVERT_JOB.rva);
+        logf("the conversion job of a skeleton (the frame by a table into what the drawing reads), hooked: %s", MH_StatusToString(c));
     }
     {  // the second evaluation with it
         MH_STATUS c = siteOk2() ? MH_CreateHook(game::base + S_POSE_JOB2.rva, (void*)&hkPoseJob2, (void**)&g_origJob2) : MH_ERROR_NOT_CREATED;
@@ -1164,7 +1291,7 @@ bool takeCapture(int i, Frame& out) {
     ReleaseSRWLockExclusive(&s.lock);
     return !out.bones.empty();
 }
-void setReplay(int i, const Layout& l, std::vector<Bone>& bones) {
+void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at) {
     if (i < 0) return;
     Slot& s = g_slots[i];
     for (int n = 0; !TryAcquireSRWLockExclusive(&s.lock); n++) {
@@ -1173,6 +1300,8 @@ void setReplay(int i, const Layout& l, std::vector<Bone>& bones) {
     }
     if (!(s.frame.layout == l)) s.frame.layout = l;
     s.frame.bones.swap(bones);
+    s.sampleSeq.fetch_add(1, std::memory_order_relaxed);
+    s.clipAt.store(at, std::memory_order_relaxed);
     bool mapped = mapSkeleton(s, l);  // this skeleton's groups against the layout
     s.replay.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&s.lock);

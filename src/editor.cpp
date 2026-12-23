@@ -151,7 +151,16 @@ static void command(const std::string& line) {
     else if (c == "brains") { logf("the brains of the people on stage: %d times stopped since the editor opened", scene::brainsStopped()); }
     else if (c == "aplace") { int on = 0; i >> on; g_cfg.actorPlace = on != 0; logf("the people of the clip placed by the recording: %s", on ? "when they move, and once in half a second when they stand" : "no more"); }
     else if (c == "arag") { int on = 0; i >> on; scene::holdOption(0, on); }
-    else if (c == "aik") { int how = 0; i >> how; scene::ikOnStage(how == 2 ? 2 : how != 0 ? 1 : 0); }
+    else if (c == "jsync") {
+        double seconds = 3;
+        int track = -1;
+        i >> seconds >> track;
+        int who = scene::syncStart(seconds > 0 && seconds < 20 ? seconds : 3, track);
+        logf("jsync: %s", who >= 0 ? "person ...: its timeline from this tick" : "no such body on stage");
+        if (who >= 0) logf("jsync: person %d", who);
+    }
+    else if (c == "jstack") { uint32_t n = 300; i >> n; pose::stackArm(n ? n : 300); }
+    else if (c == "jconv") { uint32_t n = 60; i >> n; pose::convArm(n ? n : 60); }
     else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }

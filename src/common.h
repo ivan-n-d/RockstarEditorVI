@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 73";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 74";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -85,19 +85,17 @@ struct Config {
     bool forceAnim = false;      // off: FORCE_PED_AI_AND_ANIMATION_UPDATE hung the game with people in the street (read as off whatever config.ini says)
     bool explosions = true;       // explosions are recorded (from the engine's own adding of them) and made again on playback
     int grenadeAs = 1;            // a grenade's explosion (kind 0) has no look of its own when made by ADD_EXPLOSION: it is made as this kind instead (1 looked the part in game); 0: as it is
-    bool poseCopies = false;        // off since build 72 (2026-12-24): the engine poses scratch copies of a stand-in's skeleton 35 to 95 times a second to read a
-                                    // bone's matrix from them (4DA5670 and its kin; the player has none of it), and the recording written into the frames of
-                                    // those made the stand-ins jerk in any quick motion; hair and cloth follow by the commit at the pose job now
-    float traceSeconds = 3;        // the dev command "ptrace": how long
+    bool poseCopies = true;          // on again since build 74 (2026-12-24): the engine asks where the bones of a person are 35 to 95 times a second (4DA5670 and its kin,
+                                    // posing a scratch copy of the skeleton; the player is never asked of), and what places a body on the ground goes by it: with the
+                                    // recording kept from them (build 72) every stand-in came out sunk a little, a sitting one by the step's height (the user). Off in
+                                    // 72 for a thought of the jerks that proved nothing: they stayed
+    float traceSeconds = 3;        // the dev command "ptrace": how long    float traceSeconds = 3;        // the dev command "ptrace": how long
     bool keepVisible = true;        // the people recorded and the people on stage are stamped "seen this frame" every tick, as Redemption Editor's "animate as if visible": the engine keeps their garments on their skeleton and animates them every frame
     bool actorNoIdle = true;         // the people of a clip play no animation of their own (SET_PED_CAN_PLAY_AMBIENT_ANIMS and ..._BASE_ANIMS off): their own idle was what the cloth and the hair followed, "another body", while the mod posed the skeleton
     float lift = 0;                 // the dev command "lift": the recorded pose of every person raised by so many metres (the root bone): the test of which buffers carry the pose the mod writes
     bool actorInert = true;          // the brains of the people on stage are stopped: their tasks cleared as they are taken, and at once when one of them begins to walk, run, shoot or fight (a woman the player had beaten in the clip shot at him in the editor, 2026-12-23)
     bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
     bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)
-    bool actorNoIk = false;         // the people of a clip have no IK of their own: SET_PED_LEG_IK_MODE 0, arm and head IK off (the dev command aik 0; aik 2 sets the task's flag besides). An experiment
-                                   // (2026-12-24): the leg IK plants the feet where it probes the ground and moves the pelvis to let them reach; over a recorded pose it is what lowered a woman sitting on
-                                   // a step by the step's height, by all appearances. Nothing of it seen in game yet
     bool actorTasks = false;        // ... and their tasks are not cleared and their events not blocked (as there)
     bool actorInvincible = true;    // ... and they are invincible
     bool sweepAll = true;          // the sweep takes every vehicle and person of the street within its reach, whatever kind of population they name (only the clip's, the player's and what he sits in stay)

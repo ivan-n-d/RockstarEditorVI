@@ -73,6 +73,16 @@ bool deviation(int slot, const std::vector<Bone>* before, Diff& d);  // jcatch: 
 extern std::atomic<bool> poseRest;         // the test prest: the routine's write puts the rest pose where the recording has nothing
 extern std::atomic<int> earlyUnset;      // the test eraw: 2 what the engine has (the default); 1 the rest pose; 0 the "unset" marker
 extern std::atomic<int> g_jtrace;        // the dev command "jtrace": job lines still to be logged
+// jsync, jstack, jconv (the dev commands): the timeline of one body (scene.cpp begins it with syncBegin, and logs its ticks
+// while syncIs says so), the ways up from the engine's asking where the bones of a body are, and of the conversion job
+void syncBegin(int slot, double seconds);
+bool syncOn();
+bool syncIs(int slot);
+int syncSlot();
+uint32_t frameNo();                // the engine's counter of frames
+uint32_t sampleOf(int slot);       // which sample of the recording the slot holds
+void stackArm(uint32_t takes);     // jstack
+void convArm(uint32_t takes);      // jconv
 extern std::atomic<uint32_t> g_jobs[16];  // counted since the command, see jtraceStatus
 void jtraceStatus();                     // the dev command "jtrace" without a number
 
@@ -83,6 +93,6 @@ void setSkeleton(int slot, uintptr_t state);
 void setDressed(int slot, bool on);  // the body wears the recording's clothes, or is the one recorded (see mapGroups)
 void requestCapture(int slot);
 bool takeCapture(int slot, Frame& out);               // true once the requested pose has come
-void setReplay(int slot, const Layout& layout, std::vector<Bone>& bones);  // swaps bones in
+void setReplay(int slot, const Layout& layout, std::vector<Bone>& bones, float at = -1.f);  // swaps bones in, and notes the clip time of the sample
 void clearReplay(int slot);
 }  // namespace pose
