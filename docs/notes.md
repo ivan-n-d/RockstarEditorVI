@@ -809,3 +809,6 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   LOD not held at 0, not stamped seen, the hold it had given back; held and stamped as before where the engine poses it at 0 or 1,
   and where no pose job of it was seen. `jslots` says how many ticks let bodies so. The watchdog says nothing more of bodies at
   detail 2 and 3. Nothing of build 68 seen in game yet.
+- **Seen in game by the user (2026-12-24, build 68): the artifacts are gone completely.** The stretched skin and cloth came of the
+  mod holding every body of a clip at LOD 0 while the engine posed the far ones at detail 3 (few bones), and of the engine's focus
+  left where the camera was when the editor opened (67, 68). The user's task list is `docs/tasks.md` from this day.
