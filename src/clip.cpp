@@ -301,17 +301,21 @@ static bool open(In& i, const std::filesystem::path& p) {
     i.f.open(p, std::ios::binary);
     return !ec && i.f;
 }
-// The first frame of a ragdoll in clips recorded before build 77: the engine puts the origin of a person on the ground (and, when
-// the ragdoll is over, back to its standing height) after the pose of that frame was made, so the place is the new one and the pose
-// the old. The place of that key is held where the body was: it goes on over the next frame, with the pose. And builds 75 and 76
-// left that key out instead: the place went on over two frames, and the body stood half-way down for one (the user, 2026-12-24:
-// "sunk to the chest as the player's leg touches her"): a held key is put in where such a gap is.
+// The frame where the engine puts the origin of a person on the ground (and, when the ragdoll is over, back to its standing height)
+// a frame before the pose follows: so in the recording the place is the new one and the pose the old, and for that frame the body
+// went under the ground (the user, 2026-12-24: "sunk to the chest as the player's leg touches her", a sitting woman; "she sinks
+// again" at a running kick). Known by three things: the origin jumps by a third of a metre up or down in one frame; the jump is the
+// body's own, not a body thrown (whose origin jumps a frame at a time); and the root of the pose jumps as much in the key after it.
+// The place of that key is held where the body was: it goes on over the next frame, with the pose. Builds 75 and 76 left that key
+// out instead: where the gap of two frames has the pose still the old one a frame on and new at its end, a held key is put in.
+// The rule of build 77 wanted the root to stand still within a centimetre, and so let a body that was moving be (the woman bent
+// forward as the running kick landed: her root moved three centimetres a key).
 static void repairRebase(Clip& c) {
     uint32_t held = 0, filled = 0;
-    std::vector<pose::Bone> a, b;
+    std::vector<pose::Bone> s;
     std::vector<float> gaps;
     for (auto& t : c.tracks) {
-        if (t.type != 0 || t.x.size() < 2 || t.pose.times.empty()) continue;
+        if (t.type != 0 || t.x.size() < 3 || t.pose.times.size() < 3) continue;
         gaps.clear();  // the place's own step: the smallest of its intervals, a dropped frame apart
         for (size_t i = 1; i < t.x.size(); i++) {
             float g = t.x[i].t - t.x[i - 1].t;
@@ -319,32 +323,39 @@ static void repairRebase(Clip& c) {
         }
         std::sort(gaps.begin(), gaps.end());
         float step = gaps.empty() ? 0.033f : gaps[gaps.size() / 10];
-        for (size_t i = 1; i < t.x.size();) {
-            const XKey k = t.x[i], p = t.x[i - 1];
+        auto root = [&](float at, V3& out) {
+            if (!t.pose.sample(at, s) || s.empty() || s[0].ps != pose::kValue) return false;
+            out = s[0].p;
+            return true;
+        };
+        for (size_t i = 2; i < t.x.size();) {
+            const XKey k = t.x[i], p = t.x[i - 1], before = t.x[i - 2];
             float dz = k.p.z - p.p.z, way = length(k.p - p.p);
-            if (!(std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way) || !t.pose.sample(p.t, a) || a.empty() || a[0].ps != pose::kValue) { i++; continue; }
-            auto was = std::lower_bound(t.x.begin(), t.x.begin() + (std::ptrdiff_t)(i - 1), p.t - 0.2f, [](const XKey& key, float v) { return key.t < v; });
-            if (was != t.x.begin() + (std::ptrdiff_t)(i - 1) && std::abs(was->p.z - p.p.z) > 0.10f) { i++; continue; }  // up or down in the fifth of a second before: thrown or climbing, not a body put on the ground
-            bool stale = t.pose.sample(k.t, b) && !b.empty() && b[0].ps == pose::kValue && length(a[0].p - b[0].p) < 0.01f;
-            if (stale) {  // the place is the new one and the pose the old
-                t.x[i].p = p.p;
-                t.x[i].q = p.q;
-                held++;
-                i++;
-                continue;
-            }
-            if (k.t - p.t > 1.5f * step && k.t - p.t < 1.f && t.pose.sample(p.t + step, b) && !b.empty() && b[0].ps == pose::kValue && length(a[0].p - b[0].p) < 0.01f) {
-                XKey h = p;  // the gap of builds 75 and 76: the pose still the old one a frame on, new at the end of the gap
-                h.t = p.t + step;
-                t.x.insert(t.x.begin() + (std::ptrdiff_t)i, h);
-                filled++;
-                i += 2;
-                continue;
+            if (!(std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way) || std::abs(p.p.z - before.p.z) >= 0.3f) { i++; continue; }
+            float gap = k.t - p.t;
+            V3 r0, r1, r2;
+            if (gap > 1.5f * step && gap < 1.f) {  // builds 75 and 76: the key of that frame was left out
+                if (root(p.t, r0) && root(p.t + step, r1) && root(k.t, r2) && length(r1 - r0) < 0.15f && length(r2 - r1) >= 0.3f) {
+                    XKey h = p;  // the pose still the old one a frame on, new at the end of the gap
+                    h.t = p.t + step;
+                    t.x.insert(t.x.begin() + (std::ptrdiff_t)i, h);
+                    filled++;
+                    i += 2;
+                    continue;
+                }
+            } else {
+                size_t n = (size_t)(std::upper_bound(t.pose.times.begin(), t.pose.times.end(), k.t + 0.5f * step) - t.pose.times.begin());
+                if (root(p.t, r0) && root(k.t, r1) && n < t.pose.times.size() && t.pose.times[n] - k.t < 1.5f * step && root(t.pose.times[n], r2)
+                    && length(r1 - r0) < 0.15f && length(r2 - r1) >= 0.3f) {  // the place a frame ahead of the pose
+                    t.x[i].p = p.p;
+                    t.x[i].q = p.q;
+                    held++;
+                }
             }
             i++;
         }
     }
-    if (held || filled) logf("the first frame of a ragdoll mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled", held, filled);
+    if (held || filled) logf("the frames where the origin of a body was put on the ground or back up a frame before its pose followed, mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled", held, filled);
 }
 // A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where

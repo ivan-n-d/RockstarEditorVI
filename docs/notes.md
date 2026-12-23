@@ -1118,3 +1118,31 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   body was said off every tick (the dumps of 76 are full of "1000000000.000 off"). Mended in 77.
 - **The off bones of small bodies (40 to 48, 54 to 66, 74 to 96) are not named yet:** the dump is of a big one. `skel` without a
   number takes the nearest stand-in on foot with at most 150 bones since 77.
+
+- **Seen in game by the user (2026-12-24, build 77): the sitting woman is not sunk any more when kicked; the player stands on the ground
+  after the editor.** Left: kicked at a run (she had got up), she went under the ground for a moment again; a man getting into a car did
+  not jerk as he walked up and sat down, then "the entering seemed to speed up all at once" and he jerked until the car moved off;
+  the man knocked out in the last clip jerked mid-fall but kept his place (the game's own, by the look of it).
+- **The running kick (person 33 of the clip of 02:45, 29.805 s):** the same hole, with a body in motion. The pose key at 29.805 has the
+  origin at 28.862 (0.80 m down) and the root still at -0.898 (the key before: -0.904: three centimetres apart, the woman bending
+  forward as the kick lands); at 29.837 the root is at 0.007. The rule of 77 asked for the root to stand still within a centimetre,
+  and let it be. **The rule of 78:** the origin jumps by 0.3 to 1.2 m in one frame, the jump is the body's own (the key before has
+  none), and the root of the pose jumps by 0.3 m or more in the key after it: the place is held for that key. `rebase_sim2.py` over the
+  clips: 1 held in the old one; 2 filled and 1 held (29.805) in 02:45; 5 filled in 02:46; 2 filled and 1 held in 02:51; the people
+  thrown upward (20, 109) and the keys where place and pose change together are left alone.
+- **The log of the seating (clip of 02:51): "person 1: put into seat -1 of vehicle 16" eleven times between 14.70 and 15.16 s** — the
+  clip's time goes to and fro between them: the user sought about the moment, and each seek seats the body anew; not a loop in one
+  play. No brain was stopped ("its own brain was" never said). The jerk while the car stood is not explained by the log: the catcher
+  looks away from a body seated by the game.
+- **`skel` on a small body (person 8, 108 bones, 74 of the body's own group):** the same names as in a big one, fewer helpers. The
+  hashes meet the big body's: `41` = `FB61FBB5` (the shoulder), `42` = `3363E579` (the upper arm), `43` = `2396AAA9` (the forearm),
+  `45` = `A49BBD43` = `SKEL_L_HAND`; on the right `62` = `B13045DC`, `63` = `0295D8F8`, `64` = `6AEA7A88`, `66` = `B35ABA83` =
+  `SKEL_R_HAND`. So the chains that go off (40 to 48, 54 to 66) are the arms, and 74 and up are the stand-in's garments. A bone of
+  an arm turned with the hand not moved is what an aim of the arm leaves (the shoulder and the elbow turn, the hand stays). The
+  parent read from the second half of the table is not right on this body (the bones of the legs all show none): the half begins at
+  the bone count (`+0x1D4`), not at the posed count (`+0x1D8`), or the small body's table is laid out otherwise; not gone into.
+- **Build 78:** `repairRebase` by the rule above; a body is seated when the recording has it stopped at its seat (within 12 cm a
+  quarter of a second ahead and a sixth behind, a moving vehicle except); a vehicle with somebody seated by the game is placed by
+  the game's own command (`ENTITY_COORDS_NO_OFFSET`) be its step ever so small, and not set anew by the matrix setter while it stands
+  still. For the arms the test is `acat 0` (the expressions of a body on stage let by no category: springs, fits, aims, hair, cloth
+  and face all off): if the arms stop then, one of the expressions is it. Nothing of build 78 seen in game yet.

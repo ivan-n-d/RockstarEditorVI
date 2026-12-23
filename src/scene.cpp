@@ -620,7 +620,9 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
         Quat z;
         const Track& car = g_clip->tracks[k->vehicle];
         bool moving = car.at(t, carNow, z) && car.at(t + 0.25f, carAhead, z) && length(carAhead - carNow) > 0.05f;
-        if (!moving && tr.at(t + 0.25f, ahead, z) && length(ahead - p) > 0.12f) return false;
+        V3 behind;
+        bool settled = (!tr.at(t + 0.25f, ahead, z) || length(ahead - p) <= 0.12f) && (!tr.at(t - 0.15f, behind, z) || length(behind - p) <= 0.12f);  // stopped there: the origin stops before the last of the limbs has come in (the user: "the entering seemed to speed up all at once")
+        if (!moving && !settled) return false;
     }
     double now = nowSec();
     if (now < a.seatAt) return false;
@@ -1435,14 +1437,16 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             a.lastAt = nowSec();
             continue;
         }
-        if (tr.type == 1 && nowSec() - a.carrying < 0.5 && length(p - a.last) > 0.05f) {  // somebody sits in it by the game's own seating, and it moves: placed by the game's own command, which carries a seated body along. The matrix setter does not: the body was left where it had got in, 11 and 29 m behind (2026-12-23)
+        bool carrying = tr.type == 1 && nowSec() - a.carrying < 0.5;  // somebody sits in it by the game's own seating
+        float went = length(p - a.last);
+        if (carrying && went > 0.0005f) {  // placed by the game's own command, which carries a seated body along, be the step ever so small. The matrix setter does not: the body was left where it had got in, 11 and 29 m behind (2026-12-23)
             Ent vh = handleOf(a.ptr);
             if (vh) {
                 call(N::ENTITY_COORDS_NO_OFFSET, vh, p, true, true, true, 0.f);
                 if (g_cfg.diagnostics && ++a.carried == 1) logf("vehicle %d: placed by the game's own command from now on, somebody seated in it", a.track);
             }
-        }
-        if (g_cfg.actorPlace) setTransform(a.ptr, p, q, settle || g_cfg.actorWarp || length(p - a.last) > 5.f);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
+        } else if (!carrying || settle || g_cfg.actorWarp || went > 5.f)  // and while it stands still with somebody in it, not set anew each tick: the matrix setter set on a car each tick made the body in its seat jerk until the car moved (the user, 2026-12-24)
+            if (g_cfg.actorPlace) setTransform(a.ptr, p, q, settle || g_cfg.actorWarp || went > 5.f);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
         if (jerk) logf("jerk:   placed by the mod at %.4f%s", nowSec(), (settle || g_cfg.actorWarp || length(p - a.last) > 5.f) ? " (a warp)" : "");
         if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
             float dt = (float)std::max(0.001, nowSec() - a.lastAt);
