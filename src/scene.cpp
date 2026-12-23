@@ -720,6 +720,7 @@ void newOwner() {
 
 static void camera(const CamPose& c) {
     static bool asked, focusAsked;
+    cameraAt(c.pos);
     static V3 focus;
     static const bool canAsk = nativeHandler(0x89B028FBEAC52BA8ull) != nullptr;  // DOES_CAM_EXIST
     if (g_cam && canAsk && !call<bool>(0x89B028FBEAC52BA8ull, g_cam)) { logf("camera %d is gone", g_cam); g_cam = 0; }
@@ -749,7 +750,26 @@ static void camera(const CamPose& c) {
         });
     }
     focus = c.pos;
-    if (!focusAsked) own([] { focusAsked = false; if (g_open) call(N::SET_FOCUS, focus, V3{}); });
+    // The engine measures a body's detail from its focus (SET_FOCUS_POS_AND_VEL; the engine's "viewer"). It was set once, where the
+    // camera was when the editor opened; with the camera elsewhere every body of a clip stood 40 m and more from it, was posed at
+    // detail 3 (few of its bones) and drawn at its best: the stretched skin and cloth (jslots, 2026-12-23). A script camera's focus
+    // is set every frame it renders: so is this now, with the camera's speed.
+    static V3 lastP;
+    static double lastT = 0;
+    double now = nowSec();
+    V3 speed = V3{};
+    if (lastT > 0) {
+        double dt = now - lastT;
+        if (dt > 0.001 && dt < 1.0) {
+            speed = (c.pos - lastP) * (float)(1.0 / dt);
+            if (!finite3(speed) || length(speed) > 500.f) speed = V3{};
+        }
+    }
+    lastP = c.pos;
+    lastT = now;
+    V3 at = c.pos;
+    if (g_cfg.followFocus) own([at, speed] { if (g_open) call(N::SET_FOCUS, at, speed); });
+    else if (!focusAsked) own([] { focusAsked = false; if (g_open) call(N::SET_FOCUS, focus, V3{}); });
     focusAsked = true;
 }
 

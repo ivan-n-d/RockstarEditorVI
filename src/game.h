@@ -81,6 +81,8 @@ extern std::atomic<int> spawnLate;      // create tasks that did not finish (the
 
 // Cameras, focus, mission entities and create tasks belong to the script thread that made them and go when it ends. The
 // mod's frame runs in whichever thread calls first; what must belong to somebody is handed to the owner, a lasting one.
+V3 cameraPos();                             // where the camera of the editor was put last
+void cameraAt(V3 p);                         // (by the editor, every tick)
 void own(std::function<void()> f);      // done in the owner thread, in order, this frame or soon
 void ownerPass();                       // from the owner thread
 void deleteEntity(uintptr_t ent, Pool p);

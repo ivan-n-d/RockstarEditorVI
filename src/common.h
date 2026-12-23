@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 66";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 67";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -113,6 +113,9 @@ struct Config {
     bool lodSkeleton = false;     // ... and the engine's own "LOD to the skeleton" is called too: off, it rebuilt skeletons against the animation jobs
     bool forceUpdate = false;        // the animation of the people on stage is asked to be updated every tick (as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it): a held body was evaluated ten times a second, not every frame
     bool lodAfter = true;          // ... and where the engine hands its own LOD to the body's skeleton, on the engine's thread, the LOD is made 0: the engine puts its own back after every tick (a person 40 m off: LOD 3)
+    bool followFocus = true;    // the engine's focus (where it measures a body's detail from) follows the camera of the editor every tick, as a script
+                                // camera's does; it was set once, where the camera was when the editor opened, and the bodies of a clip 40 m and
+                                // more from it were posed at detail 3 while drawn at their best (2026-12-23); the dev command ffocus
     int actorCategory = 7;     // the categories the expressions of a body on stage are let by (07 as a body near the viewer; the test acat 0: none)
     bool lodHook = false;        // ... and the engine's LOD getter answers 0 for them too: all that asks the LOD, not the job of the expressions only
     bool recordLodHold = false;   // recording too: the people recorded are kept at their best detail, that the poses taken are the full ones

@@ -772,3 +772,22 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
 - **Build 66:** `animlod` does nothing; the watchdog passes over words of 1e30 and more, names the first three bones concerned and
   counts them; `jslots` counts from the first pass and says the bodies by their distance to the engine's viewer and the detail.
   Nothing of build 66 seen in game yet.
+
+- **Seen in game by the user (2026-12-23, build 66): the artifacts stay after every command;** after one of them the twitching of the
+  people became frequent and constant: the unfreeze (`afreeze 0`) sets bodies with physics against the placing of every tick.
+- `jslots` of that run: 32 bodies with pose jobs before the unfreeze, 35 after, **all at detail 3 both times** (so the freeze is not
+  what puts them there); 24 of the 32 at 20 to 40 passes a second, 8 slower (6 under 5). The distance table was read wrong (an
+  entity's record, not the person: "40 m and more" for all of them means nothing; right since 67).
+- The watchdog of 66 said 205 skeletons, and what it said was no place: the first set of a skeleton's entries is bone data (hashes;
+  words that count down from one pass to the next, as 0x45B22AE0 to 0x4404226F in bone 15 of slot 15). The second set is where a
+  NaN was seen in build 65 (bone 229 of slot 45, 57 of 28, 190 of 11): looked at as the matrices since 67, with a sample of both sets
+  said once.
+- **Found in the mod (2026-12-23): where the engine measures a body's detail from.** `SET_FOCUS_POS_AND_VEL` (the mod's `SET_FOCUS`)
+  was called once, when the camera of the editor was made, at the camera's place of that moment (`scene.cpp`, `camera()`), and never
+  again while the camera went wherever the clip or the user took it. The engine's viewer (`game+0xA02CF70`, "pos + sector*32") is its
+  focus; a body's detail is measured from it, and every body of a clip away from the editor's opening place stood far from it: detail
+  3 (few bones posed), passes few, the facial layers off beyond 40 m (FACE.md), the hair and the cloth worked out seldom. A script
+  camera's focus is set every frame it renders.
+- **Build 67:** the focus follows the camera of the editor every tick, with the camera's speed (`[playback]`... the dev command
+  `ffocus`, on by default); `jslots` says the viewer, the camera and the player and the bodies' true distances; the watchdog looks at
+  the second set of a skeleton's entries. Nothing of build 67 seen in game yet.

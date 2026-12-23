@@ -323,6 +323,9 @@ void deleteEntity(uintptr_t e, Pool p) {
 
 static std::vector<std::function<void()>> g_owned;
 void own(std::function<void()> f) { g_owned.push_back(std::move(f)); }
+static V3 g_cameraPos;  // where the camera of the editor was put last
+V3 cameraPos() { return g_cameraPos; }
+void cameraAt(V3 p) { g_cameraPos = p; }
 void ownerPass() {
     serviceSpawns();
     auto todo = std::move(g_owned);
