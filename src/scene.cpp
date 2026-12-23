@@ -64,6 +64,7 @@ struct Actor {
     uint32_t tickN = 0;                 // jcatch: how many ticks were taken
     double tickDump = -100;             // jcatch: when this body was last said of
     bool tickSeen = false;              // jcatch: looked at in the window going on
+    bool hit = false;                    // collide: found to have collided with something in the window
     double carrying = -100;             // vehicles: when somebody was last seated in it by the game
     int carried = 0;                    // and how often it was placed by the game's own command for that
     int brainSaid = 0;                  // how often the log told of its stopped brain
@@ -150,6 +151,7 @@ static bool alive(const Actor& a) { uint32_t s; return a.ptr && slotOf(a.pool, a
 static void held(Ent h) {
     call(N::FREEZE_ENTITY, h, g_cfg.actorFreeze);  // said both ways: "not frozen" once only left out the freezing, and what was frozen stayed so (the dev command afreeze 0 did nothing: 2026-12-22)
     call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, g_cfg.actorNoContact && !g_cfg.actorCollision, false);  // and the physical shape of a person with it (said both ways)
 }
 void rehold() {
     int n = 0;
@@ -225,7 +227,7 @@ static void inert(Actor& a) {
     if (nowSec() - a.born < 2.0 || (a.dress.state > 0 && a.dress.state < 3)) return;
     Ent h = handleOf(a.ptr);
     const char* what = call<bool>(N::IS_PED_SHOOTING, h) ? "shooting" : call<bool>(N::IS_PED_RUNNING_MELEE_TASK, h) ? "in a fight" : call<bool>(N::IS_PED_IN_COMBAT, h, Ent{}) ? "in combat"
-                   : call<bool>(N::IS_PED_RUNNING, h) ? "running" : call<bool>(N::IS_PED_WALKING, h) ? "walking" : call<bool>(N::IS_PED_IN_WRITHE, h) ? "in writhe" : nullptr;
+                   : call<bool>(N::IS_PED_RUNNING, h) ? "running" : call<bool>(N::IS_PED_WALKING, h) ? "walking" : nullptr;  // IS_PED_IN_WRITHE is not asked: it faulted on a stand-in twice (2026-12-24: task 9, and the crash at the staging of a clip of the same session), and a body in writhe stands still anyway
     if (!what) return;
     call(N::CLEAR_TASKS_NOW, h, false, false);
     call(N::BLOCK_EVENTS, h, true);
@@ -234,6 +236,69 @@ static void inert(Actor& a) {
 }
 int brainsStopped() { return g_brainsStopped; }
 // The dev commands arag, atask, ainv: what hold() does with a person's ragdoll, tasks and events, and life, told to the people on stage now
+// ---- collide: whether the game finds a body colliding with anything (the dev command "collide [seconds]") ----------------------
+// Redemption Editor's puppets are kept from every pair of the engine's physics (docs/research/peds-puppets.md), and the user saw
+// the player's foot push a stand-in lying on the ground under it (2026-12-24). For that long every person on stage within 40 m of
+// the camera is asked each tick (HAS_ENTITY_COLLIDED_WITH_ANYTHING): who is found colliding, how often; said while it goes (24
+// lines at the most) and once at the end.
+static std::atomic<double> g_collideUntil{0};
+static bool g_collideOn = false;
+static uint32_t g_collideLooked = 0, g_collideTicks = 0, g_collideBodies = 0, g_collideSaid = 0;
+void collideArm(double seconds) {
+    g_collideUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    g_collideLooked = g_collideTicks = g_collideBodies = g_collideSaid = 0;
+    for (auto& a : g_actors) a.hit = false;
+    logf("collide: on for %.0f s: every person on stage within 40 m of the camera is asked each tick whether the game finds it colliding with anything", seconds);
+}
+static void collideLook(Actor& a, bool player, float t, const V3& p, const V3& cam) {
+    double now = nowSec();
+    if (now > g_collideUntil.load(std::memory_order_relaxed) || length(p - cam) > 40.f) return;
+    if (!nativeHandler(N::HAS_ENTITY_COLLIDED_WITH_ANYTHING)) return;
+    g_collideLooked++;
+    if (!call<bool>(N::HAS_ENTITY_COLLIDED_WITH_ANYTHING, handleOf(a.ptr))) return;
+    g_collideTicks++;
+    if (!a.hit) {
+        a.hit = true;
+        g_collideBodies++;
+    }
+    if (g_collideSaid++ < 24) logf("collide: %s %d has collided with something, at clip %.2f s", player ? "the player," : "person", a.track, (double)t);
+}
+static void collideSummary() {
+    double now = nowSec();
+    if (now < g_collideUntil.load(std::memory_order_relaxed)) g_collideOn = true;
+    else if (g_collideOn) {
+        g_collideOn = false;
+        logf("collide: over: %u ticks of looking, %u found a person colliding with something; %u people did (the collision of a stand-in %s, the ragdoll from the player's impact %s)",
+             g_collideLooked, g_collideTicks, g_collideBodies, g_cfg.actorNoContact ? "off by the complete native" : "left to SET_ENTITY_COLLISION alone", g_cfg.actorNoImpact ? "off" : "on");
+        g_collideLooked = g_collideBodies = 0;
+    }
+}
+// The dev command "skel": the bones of the person nearest the camera (a stand-in, or that track's), as the engine keeps them
+int skeletonLook(int track) {
+    float best = 1e9f;
+    V3 cam = cameraPos();
+    Actor* chosen = nullptr;
+    for (auto& a : g_actors) {
+        if (!a.ptr || a.pool != Pool::Ped) continue;
+        if (track >= 0 ? a.track != track : g_clip->tracks[a.track].player) continue;
+        V3 at;
+        Quat q;
+        transformOf(a.ptr, at, q);
+        float d = length(at - cam);
+        if (d < best) { best = d; chosen = &a; }
+    }
+    if (!chosen) return -1;
+    logf("skel: person %d (%s)", chosen->track, g_clip->tracks[chosen->track].player ? "the player" : "a stand-in");
+    pose::skeletonDump(skeletonOf(chosen->ptr));
+    return (int)chosen->track;
+}
+// The dev command "rpi": whether the people on stage may ragdoll from the player's impact
+void impactOnStage(bool noImpact) {
+    g_cfg.actorNoImpact = noImpact;
+    if (!nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) return;
+    for (auto& a : g_actors)
+        if (a.ptr && alive(a) && a.pool == Pool::Ped) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, handleOf(a.ptr), !noImpact);
+}
 // The dev command "jsync": the timeline of one body for that long: every tick of the mod (the clip time, the place), every pose
 // job of it and every time the engine asks where its bones are (the sample of the recording each read, the engine's frame number),
 // by the wall clock: in which order the engine asks, poses and draws, and whether what poses a body and what places it read
@@ -391,6 +456,7 @@ static void hold(Actor& a) {  // the game's own hands off
             call(N::BLOCK_EVENTS, h, true);
         }
         call(N::CAN_RAGDOLL, h, g_cfg.actorRagdoll);
+        if (g_cfg.actorNoImpact && nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, false);
         if (g_cfg.actorNoIdle) noIdleOf(h);  // no animation of its own: a puppet of Redemption Editor has none
     }
     call(N::SET_ENTITY_INVINCIBLE, h, g_cfg.actorInvincible);
@@ -407,9 +473,10 @@ static void loose(Ent h, bool ped) {
     // game (2026-12-22, the third step of the landing), while collision on with the second flag and then one "unfrozen" left him frozen.
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_COLLISION, h, true, false, false);
+    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, false, false);
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_INVINCIBLE, h, false);
-    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); }
+    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); if (nativeHandler(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, true); }
 }
 static void let(Actor& a) {
     bool open = false;  // a door the replay left open: shut again before the vehicle is given back
@@ -1203,7 +1270,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
     {  // a long frame said: the simulations of cloth and hair are worked out with the time between frames (a hitch throws them)
         static double last = 0, said = 0;
         double now = nowSec();
-        if (last && g_open && now - last > 0.12 && g_cfg.diagnostics && now - said > 1) {
+        if (last && g_open && now - last > 0.12 && now - last < 30.0 && g_cfg.diagnostics && now - said > 1) {  // longer: the editor showed no clip, not a stall
             said = now;
             logf("a frame of %.0f ms: the game stood still", (now - last) * 1000.0);
         }
@@ -1346,6 +1413,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         if (a.pool == Pool::Ped && g_cfg.forceUpdate && !tr.player) { float d = length(p - cam.pos); if (d < 40.f) near_.emplace_back(d, a.ptr); }
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
+        if (a.pool == Pool::Ped) collideLook(a, tr.player, t, p, cam.pos);  // collide: while the dev command has it on
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
             // The place of the body is looked at half a second after the game took it into the seat (before that it still reads
@@ -1401,6 +1469,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         for (size_t i = 0; i < near_.size() && i < 8; i++) lod::askUpdate(near_[i].second);
     }
     catchSummary(t);
+    collideSummary();
     g_tick++;
     double done = nowSec();
     g_spent[0] += placed;

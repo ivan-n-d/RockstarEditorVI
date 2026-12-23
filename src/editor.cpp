@@ -161,6 +161,14 @@ static void command(const std::string& line) {
     }
     else if (c == "jstack") { uint32_t n = 300; i >> n; pose::stackArm(n ? n : 300); }
     else if (c == "jconv") { uint32_t n = 60; i >> n; pose::convArm(n ? n : 60); }
+    else if (c == "collide") { double seconds = 5; i >> seconds; scene::collideArm(seconds > 0 && seconds < 120 ? seconds : 5); }
+    else if (c == "skel") {
+        int track = -1;
+        i >> track;
+        if (scene::skeletonLook(track) < 0) logf("skel: no such body on stage");
+    }
+    else if (c == "ocol") { int on = 0; i >> on; g_cfg.actorNoContact = on != 0; scene::rehold(); logf("the collision of the actors beyond SET_ENTITY_COLLISION: %s (ocol)", on ? "off, by SET_ENTITY_COMPLETELY_DISABLE_COLLISION" : "left as SET_ENTITY_COLLISION alone has it"); }
+    else if (c == "rpi") { int on = 0; i >> on; scene::impactOnStage(on != 0); logf("the ragdoll of the people on stage from the player's impact: %s (rpi)", on ? "off" : "allowed again"); }
     else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }

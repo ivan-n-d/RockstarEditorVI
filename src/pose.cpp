@@ -569,16 +569,16 @@ bool replaying(int slot) { return slot >= 0 && slot < kSlots && g_slots[slot].re
 // A copy of the local transforms of a skeleton's entries (0x30 bytes a bone: its turn, its place, its scale) and of its table
 // "bone -> entry", taken under a guard on the tick thread: the array a skeleton's bones are in moves over a ring of buffers from
 // frame to frame, and at the tick it holds what the frame before drew.
-static std::vector<uint8_t> g_snap;  // posed * 0x30 bytes of the entries, then posed * 2 bytes of the table
+static std::vector<uint8_t> g_snap;  // posed * 0x30 bytes of the entries, then posed * 4 bytes of the table
 bool snapshot(uintptr_t st) {
     g_snap.clear();
     __try {
         uint32_t groups = game::rd<uint32_t>(st + 0x14), posed = game::rd<uint32_t>(st + 0x1D8);
         uintptr_t arr = game::rd<uintptr_t>(st);
         if (!arr || !groups || groups > 54 || !posed || posed > 8192) return false;
-        g_snap.resize((size_t)posed * 0x32);
+        g_snap.resize((size_t)posed * 0x34);
         memcpy(g_snap.data(), (const void*)arr, (size_t)posed * 0x30);
-        memcpy(g_snap.data() + (size_t)posed * 0x30, (const void*)(arr + (uintptr_t)posed * 0x60 + 0x30), (size_t)posed * 2);
+        memcpy(g_snap.data() + (size_t)posed * 0x30, (const void*)(arr + (uintptr_t)posed * 0x60 + 0x30), (size_t)posed * 4);  // the table: a bone's entry, then its parent's entry
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { g_snap.clear(); return false; }
 }
@@ -620,10 +620,10 @@ static void diffOne(const float* e, uint32_t i, const Bone* a, const Bone* b, Di
 }
 bool deviation(int slot, const std::vector<Bone>* before, Diff& d) {
     d = {};
-    if (slot < 0 || slot >= kSlots || g_snap.size() < 0x32) return false;
+    if (slot < 0 || slot >= kSlots || g_snap.size() < 0x34) return false;
     Slot& s = g_slots[slot];
     if (!s.replay.load(std::memory_order_acquire) || !s.groups || !s.pg[0]) return false;
-    uint32_t posed = (uint32_t)(g_snap.size() / 0x32);
+    uint32_t posed = (uint32_t)(g_snap.size() / 0x34);
     const uint8_t* entries = g_snap.data();
     const int16_t* slots = (const int16_t*)(g_snap.data() + (size_t)posed * 0x30);
     AcquireSRWLockShared(&s.lock);
@@ -646,7 +646,7 @@ bool afterCapture(int slot, const Frame& f, Diff& d) {
     Slot& s = g_slots[slot];
     uintptr_t st = s.state.load(std::memory_order_relaxed);
     if (!st || !snapshot(st) || f.bones.empty() || f.layout.groups.empty()) return false;
-    uint32_t posed = (uint32_t)(g_snap.size() / 0x32);
+    uint32_t posed = (uint32_t)(g_snap.size() / 0x34);
     const int16_t* slots = (const int16_t*)(g_snap.data() + (size_t)posed * 0x30);
     uint32_t take = std::min({(uint32_t)f.layout.groups[0], (uint32_t)f.bones.size(), posed});
     for (uint32_t i = 0; i < take; i++) {
@@ -683,6 +683,7 @@ static Chain g_chains[64];
 static uint32_t g_chainN = 0, g_chainOther = 0;
 static SRWLOCK g_chainLock = SRWLOCK_INIT;
 static std::atomic<uint32_t> g_stackLeft{0}, g_convLeft{0};
+static bool g_convHooked = false;  // whether the conversion before the drawing is hooked in this game
 static void chainReset() {
     AcquireSRWLockExclusive(&g_chainLock);
     g_chainN = 0;
@@ -720,7 +721,12 @@ static void stackTake(const char* what, uint32_t site, std::atomic<uint32_t>& le
     if (left.fetch_sub(1, std::memory_order_relaxed) == 1) chainLog(what);
 }
 void stackArm(uint32_t takes) { chainReset(); g_stackLeft.store(takes, std::memory_order_relaxed); logf("jstack: the next %u times the engine asks where the bones of a body that replays are, their ways up are logged (as RVAs)", takes); }
-void convArm(uint32_t takes) { chainReset(); g_convLeft.store(takes, std::memory_order_relaxed); logf("jconv: the next %u conversions before the drawing (55D45C0) are logged: those of bodies that replay with where their source and destination lie, and their ways up (as RVAs)", takes); }
+void convArm(uint32_t takes) {
+    chainReset();
+    g_convLeft.store(takes, std::memory_order_relaxed);
+    if (g_convHooked) logf("jconv: the next %u conversions before the drawing (55D45C0) are logged: those of bodies that replay with where their source and destination lie, and their ways up (as RVAs)", takes);
+    else logf("jconv: the conversion before the drawing is not hooked in this game (MinHook makes no trampoline for it, as the log said as the mod started): nothing to look at");
+}
 
 // The conversion job (game+0x48AB550) calls game+0x55D45C0(dst, src, a table, a count, a flag): planes of quaternions read
 // from src, turned and clamped, written to dst: what the drawing copies read are filled by it (a page guard showed that). The job
@@ -772,6 +778,32 @@ static void hkConv(uintptr_t dst, uintptr_t src, uintptr_t table, uint32_t count
         if (left > 0) stackTake("conv", 0x55D45C0, g_convLeft);
     }
     g_origConv(dst, src, table, count, flag);
+}
+// The dev command "skel": the bones of a body's own group as the engine keeps them, six a line: the bone, its parent (-1 none),
+// the length of its rest place, the hash of its name. The parent is read from the second half of the table (4DA4E20 does: a bone's
+// parent's entry is the word at table[bone + posed]).
+void skeletonDump(uintptr_t st) {
+    if (!snapshot(st)) { logf("skel: no skeleton to read"); return; }
+    uint32_t posed = (uint32_t)(g_snap.size() / 0x34);
+    const int16_t* table = (const int16_t*)(g_snap.data() + (size_t)posed * 0x30);
+    const int16_t* entry = table;
+    const int16_t* parent = table + posed;
+    static int32_t boneOf[8192];
+    for (uint32_t k = 0; k < posed && k < 8192; k++) boneOf[k] = -1;
+    for (uint32_t k = 0; k < posed && k < 8192; k++)
+        if (entry[k] >= 0 && (uint32_t)entry[k] < posed) boneOf[entry[k]] = (int32_t)k;
+    logf("skel: %u bones of the body's own group (bone<parent, the length of the rest place, the hash of the name)", posed);
+    char line[900];
+    for (uint32_t i = 0; i < posed; i++) {
+        int32_t pa = parent[i] >= 0 && (uint32_t)parent[i] < posed ? boneOf[parent[i]] : -1;
+        const float* r = boneRecord(st, i);
+        float len = r ? std::sqrt(r[4] * r[4] + r[5] * r[5] + r[6] * r[6]) : -1.f;
+        uint32_t hash = 0;
+        if (r) __try { hash = game::rd<uint32_t>((uintptr_t)r + 0x1C); } __except (EXCEPTION_EXECUTE_HANDLER) { hash = 0; }
+        size_t at = i % 6 ? strlen(line) : (size_t)snprintf(line, sizeof line, "skel: %3u:", i);
+        snprintf(line + at, sizeof line - at, " %3u<%d %.3f %08X", i, (int)pa, (double)len, hash);
+        if (i % 6 == 5 || i + 1 == posed) logf("%s", line);
+    }
 }
 static const char* roleNames(int role) {
     static const char* names[5] = {"other", "its fill", "out of its pose frame (the fill named it)", "out of the last pose frame", "out of a buffer a whole copy wrote this pass"};
@@ -1256,6 +1288,7 @@ bool install() {
     {  // the conversion before the drawing, for the dev command "jconv" and the timeline of jsync
         MH_STATUS c = convReady() ? MH_CreateHook(game::base + S_CONVERT.rva, (void*)&hkConv, (void**)&g_origConv) : MH_ERROR_NOT_CREATED;
         if (c == MH_OK) c = MH_EnableHook(game::base + S_CONVERT.rva);
+        g_convHooked = c == MH_OK;
         logf("the conversion of a skeleton before the drawing (55D45C0), hooked: %s", MH_StatusToString(c));
     }
     {  // the second evaluation with it

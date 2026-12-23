@@ -116,6 +116,8 @@ template <class F> static void fields(F f) {
     f("playback", "pose_copies", g_cfg.poseCopies);
     f("playback", "keep_default", g_cfg.keepDefault);
     f("playback", "actor_ragdoll", g_cfg.actorRagdoll);
+    f("playback", "actor_no_contact", g_cfg.actorNoContact);
+    f("playback", "actor_no_impact", g_cfg.actorNoImpact);
     f("playback", "actor_place", g_cfg.actorPlace);
     f("playback", "actor_inert", g_cfg.actorInert);
     f("playback", "actor_no_idle", g_cfg.actorNoIdle);

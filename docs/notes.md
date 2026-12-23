@@ -1028,3 +1028,54 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   more than 20 degrees), and counted at the end of the recording. `jcatch` says which bones are off at a body's bad tick. `jconv`
   goes through `0x55D45C0` now, and the timeline of `jsync` has the conversions of its body: where the source and the destination
   of each lie against the frame its pose job last posed and its bones. Nothing of build 75 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 75, two sessions, four clips recorded): the jerks as before.** And:
+  - the player at the 0th second of a clip sits a metre ahead of his seat, in the car's hood, for one frame (task 14);
+  - **the player's foot pushes a stand-in lying on the ground under the ground, and he comes back when the foot leaves**; a stand-in
+    knocked out by a blow was thrown 15 to 20 cm back in the middle of his fall and returned to where he was to be;
+  - the game went down at the staging of the fourth clip of the first session (one recorded in that session: 29 of its people still
+    here, 14 to make); the same clip in the second session: no crash.
+- **The log of that staging (RockstarEditor.prev.log, 02:51:58):** "a frame of 82524 ms: the game stood still" (no stall: the time
+  since the last show(), the editor showing no clip while a recording ran: the alarm is bounded to 30 s since build 76), then "pose
+  slot 4 dressed: ...", then **"native 0xD91829BF21492ADE faulted (0xC0000005): not asked again"**: IS_PED_IN_WRITHE, the one
+  native that faulted in task 9 too, in `inert()`; then "camera 516", and the log ends. larp's `crashes.log` has no report of it
+  (the last is of 2026-12-23 23:31) and no `temp\*.crash.log` of that night exists. IS_PED_IN_WRITHE is not asked since build 76.
+- **The new recordings, by the log:**
+  - the ragdoll's first frame: the capture rule worked ("person 23: its origin jumped +0.42 m in a frame while its pose stood
+    still: that place key left out"; 37: -0.73; 127: +0.48; 129: -0.82; 157: +0.77; 4: +0.80; 3: +0.83), and `repairRebase` at the
+    load left out 1 key of the old clip of 00:22 and 11 of a clip recorded in the same session (the capture rule missed those);
+  - "what the capture does not hold: of 28 people looked at, 0 had bones in the skeleton after the passes other than in the frame
+    captured" (then 98, 235 and 290 people: 0 too). **The measure is blind to bones the frame gives no channel**: it compares
+    bones with a recorded turn or place only.
+  - read from the clips (`nocap.py` in the Temp folder): in bodies of 98 to 131 bones 27 to 48 bones are never captured in a whole
+    clip, among them two chains of 10 to 11 bones (10 to 20 and 26 to 36 in a body of 131; 10 to 19 and 25 to 34 in one of 124):
+    the fingers, by their place after the hands; in a body of 596 bones: 25, single ones. So the hands of a small stand-in are
+    the engine's own.
+- **`jcatch` in 75 (the bones off, named by index):** the chains 40 to 48, 54 to 66 and 74 to 96, in symmetric pairs 34 apart
+  (40 with 74, 41 with 75, 42 with 76), turned 20 to 130 degrees with their places within a centimetre, on single ticks; at the
+  start of a clip (0.00 s) whole chains, before the first write. `skel` (build 76) is to name them.
+- **`jsync` once more (3 s, a walking body):** 80 ticks, 90 pose jobs, no asking. **The conversion `0x55D45C0` is refused by
+  MinHook too** (`MH_ERROR_UNSUPPORTED_FUNCTION`: AVX after `sub rsp,0x288`): jconv has nothing to look at in this game.
+- **Natives read in the image for collision (`tools\native_handler.py`):**
+  - `SET_ENTITY_COLLISION` (`0xF6BAC47309907DF6`, handler `0x3C134D0`, core `0x3C27BA0`): for a ped (the type byte 3 here) it
+    works on a table of 0x90-byte records at `51CCAF0(ped)`.
+  - `SET_ENTITY_COMPLETELY_DISABLE_COLLISION` (`0xB7EC78A51FA7F137`, ped, a toggle, a flag; core `0x3C27B50`): the entity's
+    virtual `+0x140(e, 0, 1, 0)` to disable and `+0x148(e, id, 1, 6)` to enable, and for a ped bit 21 (and 22) of the flags at
+    `+0x234` of the component `0x4E63D10(id)`.
+  - `SET_PED_CAN_RAGDOLL` (core `0x4BE1B40`: the component `0x50F21C0`, `0EC7D40(component, mode)`; the frame counter is the
+    dword at `game+0xABBEEF40`). `SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT` (`0x16F545DA2066C11A`, core `0x4BE1BE0`): bit 2 of
+    `+0x28` of the component `0x4EF6280(id)` set when the ped may not. `SET_RAGDOLL_BLOCKING_FLAGS`: the component `0x4F12500`.
+  - `_INVERSE_KINEMATICS_SET_DISABLED_FOR_PED` (`0x0449C28DF1540E7D`, ped, a kind 0 to 5, a flag; core `0x3E93E80`) finds its
+    component by `0x531DDB0` as the leg IK native does: so that lookup is the IK one, and what it gave on stand-ins in build 73
+    is not explained. `HAS_ENTITY_COLLIDED_WITH_ANYTHING` (`0x38B06F0020E78AE1`).
+  - Redemption Editor, `docs/research/peds-puppets.md`: "the puppet must stay an active physics body ..., but then the engine's
+    physics pushes it off the recorded track. So the puppet ... collides with nothing else: its physics instance's include flags are
+    restricted ..., so no pair with the map, peds, horses, vehicles or objects is ever formed."
+- **The bone table of a skeleton:** `arr + posed*0x60 + 0x30` holds two halves of `posed` words: a bone's entry, then its parent's
+  entry (`4DA4E20`: `movsx rcx, word [r15 + count*2]`); the object entries start at `arr + posed*0x60 + 0x30` less the table, at
+  `arr + posed*0x30 + 0x30`.
+- **Build 76:** `actor_no_contact` (on): `SET_ENTITY_COMPLETELY_DISABLE_COLLISION(h, on, false)` said both ways in `held()` and
+  undone in `loose()`; `actor_no_impact` (on): `SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(h, false)` at the hold, undone in `loose()`.
+  The dev commands `ocol 0|1`, `rpi 0|1`; `collide [seconds]`: HAS_ENTITY_COLLIDED_WITH_ANYTHING on every person on stage within
+  40 m, a tick each; `skel [track]`: the bones of a body with their parents, the length of each rest place and the hash of each
+  name. IS_PED_IN_WRITHE is not asked. Nothing of build 76 seen in game yet.
