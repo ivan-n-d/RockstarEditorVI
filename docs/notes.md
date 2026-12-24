@@ -1294,3 +1294,54 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   with MSYS' path conversion off (`MSYS_NO_PATHCONV=1`), then the exe with the MSVC `bin\\Hostx64\\x64` in the PATH (it wants
   `clang_rt.asan_dynamic-x86_64.dll`). It found nothing here (the fault is a comparison of what was never written, and its own
   stack is other).
+
+- **Seen in game by the user (2026-12-24, build 82; the clips of 11:38 and 11:53):** "nothing changed": a body lying on a kerb is
+  "thrown up out of lying for split seconds, and its turn changes" (task 18); `okeys 1` "breaks NPCs: they spawn naked"; `hands 1`
+  "no reaction" (typed after the recordings, in the editor: the test of 82 took only at a recording); clothes are kept in the
+  session of the recording only.
+- **The hands measured (build 82, the log of the clips of 11:38):** the bones of the hands the frame has no channel for are, in the
+  small bodies, posed in the skeleton and move: person 4 "8 a key: other than the model rests 8 (up to 45 degrees), moved since the
+  key before 20"; person 5 "7 a key: 12 (39 degrees), moved 28"; person 93 "30 a key: 238 (56 degrees), moved 455"; person 97 "19 a
+  key: 48 (121 degrees), moved 92". Their channel in the frame is the "unset" marker (832, 754, 21093 looks), none `0x8000`. The
+  player's 38 such bones (helpers of his hands) are at rest and still. So the engine poses them after the capture's point: they can
+  be taken from the skeleton. **Build 83:** taken at every recording (`handTake`: the entry's turn as it stands when the routine is
+  called; `Slot::taken`, a bit a bone, kept with the layout: `Layout::taken`, format 13); at playback a bone so marked is written
+  only with `hands` (by its channel, or into the entries after the routine where it has none): the command can be given while a clip
+  is looked at. `tools\\clipinfo.py` reads format 13.
+- **`okeys 1` as it went (build 82, the clip of 11:38 seen from another session).** The pieces a person wears: a body of 90 to 145
+  bones has 2 to 6 (categories AC82AD6B and 1D257212 mostly: the look is its model's), a body of 560 bones 16 to 55. The mechanism
+  works for the latter: "person 42: 16 pieces put on, 0 refused, 4 asks (3.96 s)", "person 45: 36 pieces put on (5.48 s)". It went
+  wrong so: (1) the clearing of whole categories was followed in the same pass by the reading of what the stand-in wears, which still
+  listed the pieces just cleared: "person 14: dressed: 0 pieces put on, 2 categories cleared" (it was left without them); (2) for nine
+  bodies of two pieces "94 pieces put on" in twelve seconds: the native took the piece every time and the body never wore it (why is
+  not known: they were stripped and stayed so). **Build 83 (`byKeys`):** nothing is cleared; a stand-in's own piece the recording has
+  not is taken off by its item (`S_METAPED_REMOVE_ITEM` `0x19E50C0`: `void(entity id, item, 0)`), one at a time, a quarter of a
+  second between, and one asked off three times and still worn is left; a recording of fewer than eight pieces is not touched (the
+  stand-in is as its model has it); a piece the native was asked for five times and that is not worn is left; forty seconds.
+- **The bodies thrown up out of lying (task 18; `lying.py`, `around.py`, `timeline.py` in the Temp folder).** Person 1 of the clip of
+  11:53 from 20.666 s: the origin at 28.893 with the root at it (lying) until 20.592, then the origin at 29.668 with the root 0.82 m
+  under it, turned 117 degrees, and the limbs those of the last lying key to the degree and the centimetre, for seventeen seconds
+  (the state says "idle" from 20.8). Person 2 of the clip of 11:38 from 20.068 s the same (96 degrees, 376 keys). The ragdoll is
+  over, the body lies still, and the engine, not posing it, keeps the limbs of the ragdoll in the frame while it sets the body up as
+  one that stands. **Build 83 (`repairStale`, clip.cpp, at the load):** a run after a lying key in which the root is 0.4 m or more
+  under the origin, the origin rose 0.3 m or more, and the first 200 bones are as they lay (3 degrees, 3 cm): its pose keys are left
+  out, its place keys held where the body lay. In the clips: 11.53 two runs (445 keys), 11.38 one (376), 02.45 one (49), 00.22 one
+  (44). A body that gets up at once with other limbs (person 5 of 11:53 at 38.287 s: the limbs 173 degrees other in one key, the
+  origin up 0.8 m) is left as recorded.
+- **The seating by the recording (`jsync 10 4`, the clip of 11:38, person 4 in seat 0 of vehicle 22):** with the car standing the
+  car is where the recording has it (0.00 m) and the body within 1.1 cm for seconds; "person 4: the recording has it away from its
+  seat in vehicle 22 at 50.40 s: on foot again, posed by the recording" (build 81's rule at work).
+- **What they held (build 81's rule, the recording of 11:38):** 228 looks found a weapon in its holster: not put into a stand-in's hand.
+
+## The helper: a local model on this machine (the user's word, 2026-12-24)
+
+- `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot (`-np 1`): OpenAI's shapes; `GET /health`, `GET /v1/models`,
+  `GET /slots` (`is_processing`), `POST /v1/chat/completions` (`"model": "qwen4-35b-a3b-q3"`, `--jinja`, `--reasoning-format
+  deepseek`: the answer comes in `reasoning` and `content`), context 196608, multimodal (`mmproj-F16.gguf`). Loaded on 2026-12-24:
+  `D:\\llama\\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` (alias `qwen4-35b-a3b-q3`); on the disk also
+  `Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf`, to be loaded by the user (the server is started by hand).
+- **One slot:** while it works (a prompt of tens of thousands of tokens takes it minutes) a request waits and gets nothing: look at
+  `/slots` first, and give every call a timeout. The user lets it be given simple and middle tasks to spare the main agent's tokens:
+  summaries of log excerpts, sorting lines, writing small scripts after an exact description. What it answers is checked before it
+  goes into the mod: it is told the task, not the repository, and nothing of the user's (keys, paths outside the work, the game's
+  files) goes to it beyond the task's text.

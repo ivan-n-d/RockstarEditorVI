@@ -74,6 +74,8 @@ def load(path):
                     i.vec("Q")  # each garment's bone data address when recorded: tells one from another of a size
                 if ver >= 11:
                     i.vec("I")  # the hash of every bone's name, in order (build 79: pairs a stand-in's garments by it)
+                if ver >= 13:
+                    i.vec("B")  # a bit a bone: taken from the skeleton at the recording (build 83: the bones of the hands)
                 i.vec("4f3fBB2x")
             seg = i.vec("B")
         else:  # one layout for the whole track

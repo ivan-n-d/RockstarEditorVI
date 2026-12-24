@@ -11,9 +11,12 @@ struct Layout {  // bones per group: how bone indexes of one skeleton map to ano
     std::vector<uint64_t> ids;  // per group: the address of its bone data when recorded, which tells a garment from another of the same size; empty in clips before format 5
     std::vector<uint32_t> hashes;  // per bone, in order: the hash of its name; empty in clips before format 11. Tells a stand-in's garment from
                                      // another of the same size in another run of the game, where the addresses say nothing
+    std::vector<uint8_t> taken;  // a bit a bone: its turn in this recording was taken from the skeleton as it stood a frame late (the bones of the hands the frame
+                                 // has no channel for: pose.cpp); empty in clips before format 13. Written to a stand-in only with the test "hands"
     uint32_t bones = 0;
     bool operator==(const Layout& o) const { return groups == o.groups; }
 };
+inline bool takenFrom(const Layout& L, uint32_t bone) { return bone < L.bones && L.taken.size() == (size_t)((L.bones + 7) / 8) && (L.taken[bone >> 3] >> (bone & 7) & 1) != 0; }
 struct Frame { Layout layout; std::vector<Bone> bones; };
 // A hole of the capture: the root of a key (the origin's place with the root bone's place in the pose) lower by depth than in both the
 // keys next to it. The engine changes the origin of a body a frame before its pose follows (a ragdoll's first frame), and once in a

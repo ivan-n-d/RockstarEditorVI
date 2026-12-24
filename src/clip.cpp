@@ -197,7 +197,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 12;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
+constexpr uint32_t kMagic = 0x43365652, kVersion = 13;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -269,6 +269,7 @@ bool saveClip(Clip& c) {
             for (size_t k = 0; k < t.pose.layouts.size(); k++) {
                 o.a(t.pose.layouts[k].groups); o.v(t.pose.layouts[k].bones); o.a(t.pose.layouts[k].ids);
                 o.a(t.pose.layouts[k].hashes);
+                o.a(t.pose.layouts[k].taken);
                 o.a(t.pose.refs[k]);
             }
             o.a(t.pose.seg); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
@@ -437,9 +438,65 @@ static void repairFlash(Clip& c) {
     }
     if (runs) logf("the frames where a body's root alone stood up for a fifth of a second and lay back, mended at the load: %u runs, %u pose keys left out, the place held", runs, keys);
 }
-// A clip saved before build 69 names another vehicle in its \"in vehicle\" keys (the recorder's fault, said where it is mended):
+// A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
 // the named vehicle stands within 8 m of the person it stays; else the recorded vehicle nearest the person, within 6 m, is named.
+// A body that lay still after its ragdoll (the clips of 11:38 and 11:53, 2026-12-24: "they are thrown up out of lying for a moment,
+// and their turn changes"). When the ragdoll is over the engine puts the body's origin back to its standing height and its root bone
+// 0.8 m under it, as for one that stands; but the body lies still, and where the engine does not pose it (far, or out of the picture)
+// the frame keeps the limbs of the ragdoll's last pose. So for keys on end the recording holds a standing root over lying limbs: on the
+// screen the body swings up about its root (for seventeen seconds in the clip of 11:53). Where the limbs are as they lay (the first 200
+// bones within 3 degrees and 3 cm) and the root keeps its standing place, such keys are left out and the place held where the body
+// lay: it lies on as it lay until its limbs move again.
+static void repairStale(Clip& c) {
+    uint32_t runs = 0, keys = 0;
+    std::vector<pose::Bone> a, b;  // the key before the run, a key looked at
+    auto turn = [](const Quat& x, const Quat& y) {
+        float n = std::sqrt((x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w) * (y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w));
+        if (!(n > 0.f)) return 0.f;
+        return (float)(2.0 * std::acos(std::min(1.0, std::abs((double)(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) / n))) * 57.295779513);
+    };
+    for (auto& t : c.tracks) {
+        if (t.type != 0 || t.pose.times.size() < 3) continue;
+        pose::Track& p = t.pose;
+        size_t s = 1;
+        while (s < p.times.size()) {
+            // the body lay in the key before (its root at its origin) and has a standing root in this one, 0.4 m or more under the origin
+            bool lie = p.seg[s] == p.seg[s - 1] && p.sample(p.times[s - 1], a) && p.sample(p.times[s], b) && !a.empty() && a.size() == b.size()
+                       && a[0].ps == pose::kValue && b[0].ps == pose::kValue && a[0].p.z > -0.15f && b[0].p.z < -0.4f;
+            size_t n = s;  // the run is s .. n - 1; n the first key that is not of it
+            if (lie) {  // ... and its origin went up with it
+                V3 w0, w1;
+                Quat z;
+                lie = t.at(p.times[s - 1], w0, z) && t.at(p.times[s], w1, z) && w1.z - w0.z > 0.3f;
+            }
+            if (lie) {
+                while (n < p.times.size() && p.seg[n] == p.seg[s - 1] && p.sample(p.times[n], b) && b.size() == a.size() && b[0].ps == pose::kValue && b[0].p.z < -0.4f) {
+                    bool same = true;  // the limbs as they lay
+                    size_t m = std::min(a.size(), (size_t)200);
+                    for (size_t k = 1; same && k < m; k++) {
+                        if (a[k].qs == pose::kValue && b[k].qs == pose::kValue) same = turn(b[k].q, a[k].q) <= 3.f;
+                        if (same && a[k].ps == pose::kValue && b[k].ps == pose::kValue) same = length(b[k].p - a[k].p) <= 0.03f;
+                    }
+                    if (!same) break;
+                    n++;
+                }
+            }
+            if (!lie || n == s) { s++; continue; }
+            size_t j0 = t.x.size();  // the place key the run is held at: the last one at or before the key before the run
+            for (size_t j = 0; j < t.x.size() && t.x[j].t <= p.times[s - 1] + 1e-4f; j++) j0 = j;
+            float until = n < p.times.size() ? p.times[n] : 1e9f;
+            if (j0 < t.x.size())
+                for (auto& k : t.x)
+                    if (k.t > p.times[s - 1] && k.t < until) { k.p = t.x[j0].p; k.q = t.x[j0].q; }
+            for (size_t i = s; i < n; i++) p.erase(s);
+            runs++;
+            keys += (uint32_t)(n - s);
+            // s is the key that followed the run now, looked at against the key that preceded it
+        }
+    }
+    if (runs) logf("the bodies that lay still after their ragdoll while the engine set them up as standing, the limbs kept those of the ragdoll, mended at the load: %u runs, %u pose keys left out, the place held where the body lay", runs, keys);
+}
 static void repairSeats(Clip& c) {
     uint32_t right = 0, other = 0, none = 0;
     for (auto& t : c.tracks) {
@@ -510,6 +567,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
                 i.a(t.pose.layouts[k].groups); i.v(t.pose.layouts[k].bones);
                 if (c->version >= 5) i.a(t.pose.layouts[k].ids);
                 if (c->version >= 11) i.a(t.pose.layouts[k].hashes);
+                if (c->version >= 13) i.a(t.pose.layouts[k].taken);
                 i.a(t.pose.refs[k]);
             }
             i.a(t.pose.seg);
@@ -529,7 +587,8 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
             uint64_t sum = 0;
             for (auto g : p.layouts[k].groups) sum += g;
             ok = p.refs[k].size() == p.layouts[k].bones && sum == p.layouts[k].bones && (p.layouts[k].ids.empty() || p.layouts[k].ids.size() == p.layouts[k].groups.size())
-                && (p.layouts[k].hashes.empty() || p.layouts[k].hashes.size() == p.layouts[k].bones);
+                && (p.layouts[k].hashes.empty() || p.layouts[k].hashes.size() == p.layouts[k].bones)
+                && (p.layouts[k].taken.empty() || p.layouts[k].taken.size() == (size_t)((p.layouts[k].bones + 7) / 8));
             most = std::max(most, p.layouts[k].bones);
         }
         ok &= most > 0 && p.times.size() == p.offsets.size() && (c->version < 4 || p.seg.size() == p.times.size());
@@ -573,6 +632,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     if (c->version < 10) repairSeats(*c);
     repairRebase(*c);
     repairFlash(*c);
+    repairStale(*c);
     extendTracks(*c);
     c->objects = 0;
     for (const auto& t : c->tracks) c->objects += t.type == 2;

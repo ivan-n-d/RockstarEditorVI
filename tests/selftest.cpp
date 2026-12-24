@@ -40,6 +40,8 @@ int main() {
     f.bones.resize(137);
     for (auto& b : f.bones) { b.q = rq(); b.p = {rnd(), rnd(), rnd()}; b.qs = pose::kValue; b.ps = rand() % 3 ? pose::kDefault : pose::kValue; }
     f.bones[5].qs = pose::kNone;
+    f.layout.taken.assign(18, 0);
+    f.layout.taken[0] = 5;  // bones 0 and 2 taken from the skeleton at the recording (the test "hands"): kept with the layout
     for (int i = 0; i < 60; i++) {
         for (int k = 0; k < 40; k++) { f.bones[k].q = normalize(mul(f.bones[k].q, quatFromEuler(V3{rnd(), rnd(), rnd()} * 0.05f))); }
         f.bones[50].p.x += 0.01f;
@@ -92,6 +94,8 @@ int main() {
         bare.layout.groups = {100, 30};
         bare.layout.bones = 130;
         bare.bones.resize(130);
+        bare.layout.taken.assign(17, 0);
+        bare.layout.taken[0] = 8;  // a bit a bone of this layout: another count of bones, another set
         bare.layout.ids = {5555, 6666};  // what the recording knows its garments by
         if (hat.layout.ids.size() != hat.layout.groups.size()) hat.layout.ids.assign(hat.layout.groups.size(), 0);
         for (size_t k = 0; k < hat.layout.ids.size(); k++) hat.layout.ids[k] = 1000 + 11 * k;
@@ -149,9 +153,10 @@ int main() {
         std::vector<pose::Bone> x, y;
         pose::Layout lay;
         CHECK(p.layouts.size() == 2 && p.sample(0.5f, x, &lay) && x.size() == 137 && p.sample(1.5f, x, &lay) && x.size() == 130 && lay.groups.size() == 2);
-        CHECK(lay.ids.size() == 2 && lay.ids[0] == 5555 && lay.ids[1] == 6666);  // and with them the garments' identity
+        CHECK(lay.ids.size() == 2 && lay.ids[0] == 5555 && lay.ids[1] == 6666 && pose::takenFrom(lay, 3) && !pose::takenFrom(lay, 2));  // and with them the garments' identity
         CHECK(l->tracks[0].outfit == 0);  // a collection's number is of one run of the game: never in a file
         CHECK(l->tracks[0].worn.size() == 2 && l->tracks[0].worn[0].category == 7 && l->tracks[0].worn[1].key[3] == 8 && l->tracks[0].worn[1].key[10] == 0x0F && l->tracks[0].worn[1].key[11] == 0xFF && l->tracks[1].worn.empty());
+        CHECK(l->tracks[0].pose.layouts[0].taken.size() == 18 && l->tracks[0].pose.layouts[0].taken[0] == 5 && pose::takenFrom(l->tracks[0].pose.layouts[0], 0) && pose::takenFrom(l->tracks[0].pose.layouts[0], 2) && !pose::takenFrom(l->tracks[0].pose.layouts[0], 1) && !pose::takenFrom(l->tracks[0].pose.layouts[0], 137));
         for (float at : {0.5f, 1.5f}) {
             CHECK(p.sample(at, x) && two.sample(at, y) && x.size() == y.size());
             for (size_t k = 0; k < x.size(); k++) {
@@ -217,6 +222,40 @@ int main() {
             bool held = true;
             for (const auto& k : l->tracks[0].x) held = held && k.p.z == 5.f;
             CHECK(held && l->tracks[0].pose.times[3] == 3 / 30.f && l->tracks[0].pose.times[4] == 7 / 30.f);
+        }
+    }
+    {   // a body that lay still after its ragdoll while the engine set it up as standing, the limbs kept (the clips of 11:38 and 11:53): the keys of
+        // the run are left out and the place held where it lay, until its limbs move again
+        Clip h;
+        h.id = h.name = "selftest stale";
+        h.duration = 0.4f;
+        Track p;
+        p.player = true;
+        pose::Frame fr;
+        fr.layout.groups = {3};
+        fr.layout.bones = 3;
+        fr.bones.resize(3);
+        fr.bones[0].ps = pose::kValue;
+        fr.bones[0].qs = pose::kValue;
+        fr.bones[1].qs = pose::kValue;
+        for (int i = 0; i < 11; i++) {
+            bool up = i >= 4;
+            p.x.push_back({i / 30.f, {float(i), 5, up ? 5.8f : 5.f}, quatFromEuler({})});
+            fr.bones[0].p = up ? V3{0, 0, -0.8f} : V3{0, 0.03f, 0};  // the root at the origin as it lay, then 0.8 m under the origin set up as standing
+            fr.bones[1].q = i == 10 ? normalize(Quat{0, 0, 0.7071f, 0.7071f}) : Quat{};  // the limbs move again in the last key
+            p.pose.add(i / 30.f, fr);
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest stale");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].pose.times.size() == 5 && l->tracks[0].x.size() == 11);
+        if (l && l->tracks.size() == 1) {
+            bool held = true;
+            for (int i = 0; i < 10; i++) held = held && l->tracks[0].x[i].p.z == 5.f;
+            CHECK(held && l->tracks[0].x[10].p.z == 5.8f && l->tracks[0].pose.times[3] == 3 / 30.f && l->tracks[0].pose.times[4] == 10 / 30.f);
+            std::vector<pose::Bone> o;
+            // a short run: the pose goes over from lying to what follows in the gap (a long one, a second and more, holds: sample)
+            CHECK(l->tracks[0].pose.sample(8 / 30.f, o) && o[0].p.z <= 0.031f && o[0].p.z >= -0.8f && o[1].qs == pose::kValue && l->tracks[0].pose.sample(9.9f / 30.f, o) && l->tracks[0].pose.sample(10.1f / 30.f, o) && o[1].qs == pose::kValue && angle(o[1].q, normalize(Quat{0, 0, 0.7071f, 0.7071f})) < 1e-2f);
         }
     }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version

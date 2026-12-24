@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 82";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 83";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -102,8 +102,9 @@ struct Config {
     bool mark = false;             // the dev command "mark": the bones of every garment turned one way on playback
     bool outfitKeys = false;      // the test "okeys": a stand-in of a clip of another session is dressed by the keys of the recording's pieces (look.cpp, byKeys).
                                   // The keys are read at every recording since build 82 whatever this is
-    bool hands = false;            // the test "hands": at a recording the bones of the hands the frame has no channel for are taken from the skeleton (a frame late), and on
-                                   // playback written into the skeleton's entries after the pose routine where no channel reaches them. Off: the measure only
+    bool hands = false;            // the test "hands": the bones of the hands the frame has no channel for are taken from the skeleton at every recording since build 83 (a frame
+                                   // late); with this on they are written to a stand-in: by their channel where it has one, else into the skeleton's entries after the pose
+                                   // routine. Off: they are not written. May be turned on while a clip is looked at
     bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording
     bool liveTime = true;          // the world's time goes on while the editor is open, on pause too: the living world is kept out by the sweep instead (as Redemption Editor keeps it: removed, new spawns denied). 0: time creeps at a thousandth, and hair and cloth, which are worked out from the game's time, stay where they were while the bodies go by the recording (seen in game, 2026-12-23)
     float vehicleLod = 0;          // an experiment: SET_VEHICLE_LOD_MULTIPLIER on the clip's vehicles (their people in the seats drawn from farther?); 0: the game's own

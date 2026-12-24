@@ -58,6 +58,7 @@ struct Slot {
     std::vector<uint32_t> hashOf;        // the hash of each bone's name of the layout last captured
     // The bones of the hands (the body's own group): from the hand's bone to the neck's on the left, as many on the right, by the names; -1 where not found
     int32_t handL[2] = {-1, -1}, handR[2] = {-1, -1};
+    std::vector<uint8_t> taken;   // a bit a bone: taken from the skeleton at this recording (the layout's `taken`)
     std::vector<Quat> handPrev;  // what the entries of those bones held at the capture before (the measure)
     bool handPrevHas = false;
     // The measure of them at a capture (said by the recorder at the end of a recording): looks; bones without a channel and what their channel is;
@@ -146,10 +147,18 @@ static bool handQuat(const float* e, Quat& q) {  // the turn of an entry, looked
     q = normalize(Quat{e[0], e[1], e[2], e[3]});
     return std::isfinite(q.w);
 }
-// The measure, and with the test "hands" the taking: every capture of a recording
+// The taking, and the measure with the diagnostics: every capture of a recording since build 83 (seen in the log of 2026-12-24: the bones
+// are posed in the skeleton other than the model rests, up to 45 and 121 degrees, and they move). They are written to a stand-in only with
+// the test "hands" (write).
+static void handTake(Slot& sl, Frame& f, uint32_t bone, const Quat& q) {
+    if ((size_t)((bone >> 3) + 1) > sl.taken.size()) sl.taken.resize((size_t)((bone >> 3) + 1), 0);
+    sl.taken[bone >> 3] |= (uint8_t)(1 << (bone & 7));
+    f.bones[bone].q = q;
+    f.bones[bone].qs = kValue;
+    f.layout.taken = sl.taken;
+}
 static void handLook(Slot& sl, uintptr_t st, const Skel& s, const uint16_t* rec, const Uses& u, Frame& f) {
     if (sl.handL[0] < 0 && sl.handR[0] < 0) return;
-    if (!g_cfg.hands && !g_cfg.diagnostics) return;
     uintptr_t arr = game::rd<uintptr_t>(st);
     if (!arr) return;
     if (sl.handPrev.size() != s.bones) { sl.handPrev.assign(s.bones, Quat{}); sl.handPrevHas = false; }
@@ -177,7 +186,8 @@ static void handLook(Slot& sl, uintptr_t st, const Skel& s, const uint16_t* rec,
                 if (moved > 3.f) { sl.handMoved++; if (moved > sl.handMovedMax) sl.handMovedMax = moved; }
             }
             sl.handPrev[i] = q;
-            if (g_cfg.hands) { o.q = q; o.qs = kValue; sl.handTaken++; }
+            handTake(sl, f, (uint32_t)i, q);
+            sl.handTaken++;
         }
     }
     sl.handPrevHas = true;
@@ -197,7 +207,8 @@ static uint32_t handFill(Slot& sl, const Skel& s, const uint16_t* rec, Uses& u, 
             const float* c = fr + qc;
             Quat q;
             if (isDefault(c) || !handQuat(c, q)) continue;
-            o.q = q; o.qs = kValue; n++;
+            handTake(sl, f, (uint32_t)i, q);
+            n++;
         }
     }
     return n;
@@ -223,6 +234,7 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
             if (r) game::safeRead((const void*)((uintptr_t)r + 0x1C), &sl.hashOf[b], 4);
         }
         handRanges(sl, sl.hashOf.data(), s.bones);
+        if (sl.taken.size() != (size_t)((s.bones + 7) / 8)) sl.taken.assign((size_t)((s.bones + 7) / 8), 0);  // a bit a bone of this skeleton: another count of bones, another set
     }
     f.layout.hashes = sl.hashOf;
     f.bones.assign(s.bones, Bone{});
@@ -432,6 +444,7 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
             if (s.slots[bi] == -1) continue;
             const Bone& o = f.bones[src + i];
             uint16_t pc = rec[bi * 6], qc = rec[bi * 6 + 1];
+            if (g == 0 && !g_cfg.hands && takenFrom(L, src + i)) continue;  // taken from the skeleton at the recording: only with the test "hands"
             if (g == 0 && g_cfg.hands && o.qs == kValue && (qc & 0x8000 || u.shared(qc)) && t_post.n < 96 && inHand(sl, bi)) { t_post.bone[t_post.n] = bi; t_post.q[t_post.n] = o.q; t_post.n++; }
             if (o.qs && !(qc & 0x8000) && !u.shared(qc)) {
                 if (g_cfg.mark && g >= 1) {  // the dev command "mark": every bone of every garment turned the same way, to see what follows them
@@ -1236,7 +1249,7 @@ static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, b
             AcquireSRWLockExclusive(&s->lock);
             if (!s->replay.load(std::memory_order_relaxed) && !s->want.load(std::memory_order_relaxed) && s->done.load(std::memory_order_relaxed) && (uintptr_t)frame != s->frameAddr.load(std::memory_order_relaxed)) {
                 s->handLater++;
-                if (g_cfg.hands) s->handLaterBones += handFill(*s, s2, rec, *uses, frame);
+                s->handLaterBones += handFill(*s, s2, rec, *uses, frame);
             }
             ReleaseSRWLockExclusive(&s->lock);
         }
@@ -1528,6 +1541,7 @@ int acquire() {
             s.handOtherMax = s.handMovedMax = 0.f;
             s.handL[0] = s.handL[1] = s.handR[0] = s.handR[1] = -1;
             s.handPrev.clear();
+            s.taken.clear();
             s.handPrevHas = false;
             s.told = {};
             if (i >= g_top) g_top = i + 1;

@@ -1400,8 +1400,9 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         if (a.keys.state == 1 || a.keys.state == 2) {
             int r = look::byKeys(a.keys, a.ptr, tr.worn);
             if (r && g_cfg.diagnostics)
-                logf("person %d: %s (%.2f s after it was made): %u pieces put on, %u refused by the game, %u asks for an asset, %u categories cleared%s", a.track,
-                     r > 0 ? "dressed as recorded, piece by piece" : "could not be dressed by keys: given up", nowSec() - a.born, a.keys.given, a.keys.refused, a.keys.asks, a.keys.removed, a.keys.waiting ? "" : "");
+                logf("person %d: %s (%.2f s after it was made): %u pieces put on, %u refused by the game, %u asks for an asset, %u of its own pieces taken off, %u the game did not put on%s", a.track,
+                     r > 0 ? (tr.worn.size() < 8 ? "as its model has it: the recording keeps few pieces of it" : "dressed as recorded, piece by piece") : "could not be dressed by keys: given up",
+                     nowSec() - a.born, a.keys.given, a.keys.refused, a.keys.asks, a.keys.removed, a.keys.unworn, a.keys.waiting ? "" : "");
         }
         if (a.dress.state > 0 && look::step(a.dress, handleOf(a.ptr))) {
             pose::setDressed(a.pose, a.dress.state == 3);  // in the recording's clothes its garments go by size (mapGroups)

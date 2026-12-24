@@ -160,8 +160,9 @@ namespace look {
 struct Keys {  // a stand-in being dressed by the keys of the recording's pieces (the test "okeys")
     int state = 0;  // 1 to begin, 2 going on, 3 dressed, -1 given up
     double t0 = 0, done = 0, asked = 0;  // begun; the last piece put on, or the clearing; the last request for an asset
-    bool cleared = false;                // its own pieces of the recorded categories are off
-    uint32_t removed = 0, given = 0, refused = 0, asks = 0, waiting = 0;  // categories cleared; pieces the native was asked for; it refused; requests made; the item waited for
+    size_t at = 0;                       // the piece waited for
+    uint32_t tries = 0;                  // how often that piece was asked for
+    uint32_t removed = 0, given = 0, refused = 0, asks = 0, waiting = 0, unworn = 0;  // of its own pieces taken off; pieces the native was asked for; it refused; requests made; the item waited for; pieces it did not put on in five tries
 };
 int worn(uintptr_t ped, std::vector<WornKey>& out);    // what a person wears now: the key of each piece and its category; how many pieces it has, -1 where reading faulted
 int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& worn);  // each tick of a stand-in: 0 it goes on, 1 dressed, -1 given up
