@@ -53,6 +53,9 @@ struct Slot {
     uintptr_t fromBuffer = 0;             // the body's buffer its pose frame was filled from the pass before (the engine changes it at times)
     uintptr_t passFill = 0;               // the pose frame of the pass going on as its fill named it; 0 once its pose job is done
     int32_t to[kMostGroups] = {};
+    std::vector<uint32_t> names;  // the hash of each bone's name in the skeleton the slot follows, in order (mapSkeleton), to pair its garments by
+    std::vector<uint16_t> hashGroups;  // the groups the names below were taken for
+    std::vector<uint32_t> hashOf;        // the hash of each bone's name of the layout last captured
     bool dressed = false;  // the body wears what the recording's did (look.cpp), or is the one recorded: then its garments go by size
     bool dressTold = false; // the log told the map made for it once dressed
     Layout told;  // the layout its groups were last logged against
@@ -100,6 +103,7 @@ static bool isDefault(const float* c) {
     return (u[0] & u[1] & u[2] & u[3]) == 0xFFFFFFFF;
 }
 
+static const float* boneRecord(uintptr_t st, uint32_t bone);
 static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec, Uses& u) {
     Skel s;
     if (!skel(st, s)) return;
@@ -113,6 +117,15 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
         f.layout.ids[g] = part;  // which garment: another one of the same size has other bone data
     }
     f.layout.bones = s.bones;
+    if (sl.hashGroups != f.layout.groups || sl.hashOf.size() != s.bones) {  // the names of the bones, once a layout: read again only when the groups change
+        sl.hashGroups = f.layout.groups;
+        sl.hashOf.assign(s.bones, 0);
+        for (uint32_t b = 0; b < s.bones; b++) {
+            const float* r = boneRecord(st, b);
+            if (r) game::safeRead((const void*)((uintptr_t)r + 0x1C), &sl.hashOf[b], 4);
+        }
+    }
+    f.layout.hashes = sl.hashOf;
     f.bones.assign(s.bones, Bone{});
     const float* fr = (const float*)frame;
     for (uint32_t b = 0; b < s.bones; b++) {
@@ -140,7 +153,7 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
 // stand-in dressed as recorded had groups of the very same sizes in the very same order, two addresses alike and six not, and
 // the six were left without a pose: clothes standing on a body lying down. A clip without ids goes by size, in order, as before.
 // A garment the recording has no counterpart for gets -1.
-void mapGroups(uint32_t n, const uint32_t* pg, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed) {
+void mapGroups(uint32_t n, const uint32_t* pg, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed, const uint32_t* names) {
     uint32_t m = (uint32_t)L.groups.size();
     for (uint32_t g = 0; g < n; g++) to[g] = -1;
     if (m && n) to[0] = 0;
@@ -152,6 +165,28 @@ void mapGroups(uint32_t n, const uint32_t* pg, const uint64_t* ids, const Layout
             for (uint32_t r = 1; r < m; r++)
                 if (!used[r] && L.ids[r] == ids[g] && L.groups[r] == pg[g]) { to[g] = (int32_t)r; used[r] = 1; break; }
         }
+        // In another run of the game the addresses say nothing, and until build 79 nothing paired a stand-in's garments there (170
+        // stand-ins in the log of 2026-12-24, not one garment, though some had every size the same as the recording's): their sleeves
+        // and jackets stood as the model rests while the body moved inside. A garment whose bones are named as a recorded one's, and
+        // as many, is that garment (clips of version 11): paired by the names, wherever it comes in the look. A clip without names:
+        // the garments that line up by size, one after another from the first, are paired; from the first that differs nothing more.
+        if (names && L.hashes.size() == L.bones) {
+            uint32_t roff[kMostGroups], at = 0;
+            for (uint32_t r = 0; r < m && r < kMostGroups; r++) { roff[r] = at; at += L.groups[r]; }
+            uint32_t goff[kMostGroups];
+            at = 0;
+            for (uint32_t g = 0; g < n && g < kMostGroups; g++) { goff[g] = at; at += pg[g]; }
+            for (uint32_t g = 1; g < n && g < kMostGroups; g++) {
+                if (to[g] >= 0 || !pg[g]) continue;
+                for (uint32_t r = 1; r < m && r < kMostGroups; r++) {
+                    if (used[r] || L.groups[r] != pg[g]) continue;
+                    if (memcmp(L.hashes.data() + roff[r], names + goff[g], (size_t)pg[g] * 4) == 0) { to[g] = (int32_t)r; used[r] = 1; break; }
+                }
+            }
+            return;
+        }
+        for (uint32_t g = 1; g < n && g < m && pg[g] == L.groups[g]; g++)
+            if (to[g] < 0 && !used[g]) { to[g] = (int32_t)g; used[g] = 1; }
         return;
     }
     if (L.ids.size() == m) {
@@ -192,7 +227,16 @@ static bool mapSkeleton(Slot& s, const Layout& L) {
             s.pid[g] = game::rd<uintptr_t>(st + 0x18 + 8 * g);
             s.pg[g] = game::rd<uint16_t>(s.pid[g] + 0x6C);
         }
-        mapGroups(k.groups, s.pg, s.pid, L, s.to, s.dressed);
+        s.names.assign(k.bones, 0);  // the hash of each bone's name: the bone records of a group (0x50 bytes), the hash at +0x1C
+        {
+            uint32_t at = 0;
+            for (uint32_t g = 0; g < k.groups && at < k.bones; g++) {
+                uintptr_t records = game::rd<uintptr_t>(s.pid[g] + 0x28);
+                for (uint32_t i = 0; i < s.pg[g] && at < k.bones; i++, at++)
+                    if (records) game::safeRead((const void*)(records + (uintptr_t)i * 0x50 + 0x1C), &s.names[at], 4);
+            }
+        }
+        mapGroups(k.groups, s.pg, s.pid, L, s.to, s.dressed, s.names.data());
         s.groups = k.groups;
         s.arr.store(game::rd<uintptr_t>(st), std::memory_order_relaxed);
         s.bones = k.bones;
@@ -263,7 +307,7 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
     const int32_t* to = sl.to;
     bool same = s.groups == sl.groups;  // the map made for this skeleton still goes for it while its parts are the same: a stand-in that got its
     for (uint32_t g = 0; same && g < s.groups; g++) same = pid[g] == sl.pid[g];  // outfit since (look.cpp) has others at the same count
-    if (!same) { mapGroups(s.groups, pg, pid, L, fresh, sl.dressed); to = fresh; }  // no map made for this skeleton yet: one now
+    if (!same) { mapGroups(s.groups, pg, pid, L, fresh, sl.dressed, sl.names.data()); to = fresh; }  // no map made for this skeleton yet: one now
     uint32_t at = 0;
     uint32_t roff[kMostGroups];
     for (size_t g = 0; g < L.groups.size(); g++) { roff[g] = at; at += L.groups[g]; }

@@ -9,6 +9,8 @@ struct Bone { Quat q; V3 p; uint8_t qs = 0, ps = 0; };
 struct Layout {  // bones per group: how bone indexes of one skeleton map to another
     std::vector<uint16_t> groups;
     std::vector<uint64_t> ids;  // per group: the address of its bone data when recorded, which tells a garment from another of the same size; empty in clips before format 5
+    std::vector<uint32_t> hashes;  // per bone, in order: the hash of its name; empty in clips before format 11. Tells a stand-in's garment from
+                                     // another of the same size in another run of the game, where the addresses say nothing
     uint32_t bones = 0;
     bool operator==(const Layout& o) const { return groups == o.groups; }
 };
@@ -36,7 +38,7 @@ private:
 // Which group of the recording each group of a skeleton is: the body's own (the first) by index, -1 for a garment the
 // recording has no counterpart for. A garment that the recording knows by its bone data's address (ids) goes by that
 // and by nothing else; one it knows only by its size goes by size, in order, the most bones matched.
-void mapGroups(uint32_t n, const uint32_t* groups, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed = false);
+void mapGroups(uint32_t n, const uint32_t* groups, const uint64_t* ids, const Layout& L, int32_t* to, bool dressed = false, const uint32_t* names = nullptr);
 
 bool install();  // hooks the pose routine and the cloth job
 void trace(float seconds);  // the dev command "ptrace": for that long counts what evaluates and copies the bones of the bodies held, and logs it

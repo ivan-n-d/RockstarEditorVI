@@ -621,7 +621,7 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
         const Track& car = g_clip->tracks[k->vehicle];
         bool moving = car.at(t, carNow, z) && car.at(t + 0.25f, carAhead, z) && length(carAhead - carNow) > 0.05f;
         V3 behind;
-        bool settled = (!tr.at(t + 0.25f, ahead, z) || length(ahead - p) <= 0.12f) && (!tr.at(t - 0.15f, behind, z) || length(behind - p) <= 0.12f);  // stopped there: the origin stops before the last of the limbs has come in (the user: "the entering seemed to speed up all at once")
+        bool settled = (!tr.at(t + 0.25f, ahead, z) || length(ahead - p) <= 0.12f) && (!tr.at(t - 0.35f, behind, z) || length(behind - p) <= 0.12f);  // stopped there for a third of a second: the origin stops before the last of the limbs has come in, and the game's seat ends the entering at once (the user: "the last of it plays as if in one frame")
         if (!moving && !settled) return false;
     }
     double now = nowSec();
@@ -1464,7 +1464,14 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             pose::setReplay(a.pose, layout, g_bones, t);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
-        if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) logf("sync: tick     %.4f frame %u clip %.4f sample %u: put at %.3f %.3f %.3f", nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z);
+        if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync: where the recording has it, where the body is, and its state
+            V3 is;
+            Quat iq;
+            transformOf(a.ptr, is, iq);
+            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s",
+                 nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z, (double)is.x, (double)is.y, (double)is.z, a.seated ? 1 : 0, pose::animDetail(a.pose),
+                 a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "");
+        }
         posed += nowSec() - t1;
     }
     if (!near_.empty()) {  // the animation of the eight nearest asked of the engine this tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it:

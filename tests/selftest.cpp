@@ -262,7 +262,24 @@ int main() {
         CHECK(to[0] == 0 && to[1] == 1 && to[2] == 3 && to[3] == 2 && to[4] == 4);
         id[1] = 9999, id[2] = 8888, id[3] = 7777, id[4] = 6666;  // another body, other addresses (every body has its own, seen in game)
         pose::mapGroups(5, pg, id, K, to);
-        CHECK(to[0] == 0 && to[1] == -1 && to[2] == -1 && to[3] == -1 && to[4] == -1);  // in other clothes: nothing is guessed
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 2 && to[3] == 3 && to[4] == 4);  // a clip without names: the sizes line up one after another from the first: by index
+        K.hashes.resize(K.bones);  // clips of version 11: every bone of the recording its own name here
+        for (uint32_t b = 0; b < K.bones; b++) K.hashes[b] = b + 1;
+        uint32_t names[158];
+        for (uint32_t b = 0; b < 100; b++) names[b] = b + 1;  // the body: the same bones
+        for (uint32_t i = 0; i < 24; i++) names[100 + i] = 101 + i;  // the garment of 24: the recording's first
+        for (uint32_t i = 0; i < 16; i++) names[124 + i] = 141 + i;  // the two of 16 the other way round: known by their bones' names
+        for (uint32_t i = 0; i < 16; i++) names[140 + i] = 125 + i;
+        for (uint32_t i = 0; i < 2; i++) names[156 + i] = 157 + i;
+        pose::mapGroups(5, pg, id, K, to, false, names);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 3 && to[3] == 2 && to[4] == 4);
+        names[156] = 900;  // another piece of the same size: not paired, though the sizes line up
+        pose::mapGroups(5, pg, id, K, to, false, names);
+        CHECK(to[0] == 0 && to[1] == 1 && to[2] == 3 && to[3] == 2 && to[4] == -1);
+        names[156] = 157;
+        names[100] = 901;  // a garment of another kind with as many bones: not paired either
+        pose::mapGroups(5, pg, id, K, to, false, names);
+        CHECK(to[0] == 0 && to[1] == -1 && to[2] == 3 && to[3] == 2 && to[4] == 4);
         pose::mapGroups(5, pg, id, K, to, true);
         CHECK(to[0] == 0 && to[1] == 1 && to[2] == 2 && to[3] == 3 && to[4] == 4);  // dressed as recorded, every size lining up: by index
         pg[0] = 100, pg[1] = 24, pg[2] = 5, pg[3] = 16, pg[4] = 16, pg[5] = 2;  // dressed as recorded, a garment more (a bag): the most bones match

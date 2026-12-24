@@ -197,7 +197,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 10;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
+constexpr uint32_t kMagic = 0x43365652, kVersion = 11;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -266,7 +266,11 @@ bool saveClip(Clip& c) {
             o.v<uint32_t>((uint32_t)t.states.size());  // people's doings, field by field, that no padding goes into the file
             for (const auto& s : t.states) { o.v(s.t); o.v(s.state); o.v(s.seat); o.v(s.speed); o.v(s.vehicle); }
             o.v<uint32_t>((uint32_t)t.pose.layouts.size());
-            for (size_t k = 0; k < t.pose.layouts.size(); k++) { o.a(t.pose.layouts[k].groups); o.v(t.pose.layouts[k].bones); o.a(t.pose.layouts[k].ids); o.a(t.pose.refs[k]); }
+            for (size_t k = 0; k < t.pose.layouts.size(); k++) {
+                o.a(t.pose.layouts[k].groups); o.v(t.pose.layouts[k].bones); o.a(t.pose.layouts[k].ids);
+                o.a(t.pose.layouts[k].hashes);
+                o.a(t.pose.refs[k]);
+            }
             o.a(t.pose.seg); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
         }
         o.v<uint32_t>((uint32_t)c.bangs.size());  // one after the other, that no padding of the struct goes into the file
@@ -428,6 +432,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
             for (uint32_t k = 0; k < layouts; k++) {
                 i.a(t.pose.layouts[k].groups); i.v(t.pose.layouts[k].bones);
                 if (c->version >= 5) i.a(t.pose.layouts[k].ids);
+                if (c->version >= 11) i.a(t.pose.layouts[k].hashes);
                 i.a(t.pose.refs[k]);
             }
             i.a(t.pose.seg);
@@ -446,7 +451,8 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         for (size_t k = 0; ok && k < p.layouts.size(); k++) {
             uint64_t sum = 0;
             for (auto g : p.layouts[k].groups) sum += g;
-            ok = p.refs[k].size() == p.layouts[k].bones && sum == p.layouts[k].bones && (p.layouts[k].ids.empty() || p.layouts[k].ids.size() == p.layouts[k].groups.size());
+            ok = p.refs[k].size() == p.layouts[k].bones && sum == p.layouts[k].bones && (p.layouts[k].ids.empty() || p.layouts[k].ids.size() == p.layouts[k].groups.size())
+                && (p.layouts[k].hashes.empty() || p.layouts[k].hashes.size() == p.layouts[k].bones);
             most = std::max(most, p.layouts[k].bones);
         }
         ok &= most > 0 && p.times.size() == p.offsets.size() && (c->version < 4 || p.seg.size() == p.times.size());

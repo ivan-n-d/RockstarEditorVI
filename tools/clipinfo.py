@@ -70,6 +70,8 @@ def load(path):
                 layouts.append((i.vec("H"), i.v("I")))
                 if ver >= 5:
                     i.vec("Q")  # each garment's bone data address when recorded: tells one from another of a size
+                if ver >= 11:
+                    i.vec("I")  # the hash of every bone's name, in order (build 79: pairs a stand-in's garments by it)
                 i.vec("4f3fBB2x")
             seg = i.vec("B")
         else:  # one layout for the whole track

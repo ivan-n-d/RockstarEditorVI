@@ -1146,3 +1146,35 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   the game's own command (`ENTITY_COORDS_NO_OFFSET`) be its step ever so small, and not set anew by the matrix setter while it stands
   still. For the arms the test is `acat 0` (the expressions of a body on stage let by no category: springs, fits, aims, hair, cloth
   and face all off): if the arms stop then, one of the expressions is it. Nothing of build 78 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 78): the sinking after a kick is gone for good; `acat 0` changed nothing in the
+  arms; the entering of a car still ends "as if in one frame" and the body still jerks until the car moves. And the word that
+  matters: the arms of stand-ins are "always in one pose, like a doll's ... frozen at the start of the recording, one hand as if
+  with a phone, the other idle; once in the car every animation of the arms works"; the player's arms are right.**
+- **The arms in the recording move** (`arms.py` over the clip of 03:55: shoulder, forearm and hand of the stand-ins turn 40 to
+  120 degrees over it; the player's 50 to 86): the capture holds them. The player's slots are "dressed" (his garments take the
+  recording's); a stand-in's are not.
+- **The stand-ins' garments were never paired in another run of the game:** 170 stand-ins in the log of 2026-12-24, "N of its
+  garments have no counterpart" for every one, with N all of them; among them bodies with every size the same as the recording's
+  (`[98 10]`, `[145 156]`, `[228 48 7 6 1]`, `[560 69 51 43 32 24 22 16 13 5]` against `[... 13 9 5]`). The cause is
+  `mapGroups`: a stand-in the mod did not dress is paired by the addresses of its garments' bone data and by nothing else, and
+  addresses are another run's. So a big body's sleeves, jacket and hair (groups of 69, 51, 43 ... bones) stood as the model rests
+  while the body moved inside: the arms "like a doll's".
+- **Build 79:** clips of version 11 keep the hash of every bone's name per layout (`Layout::hashes`: read once a layout at the
+  capture, `boneRecord + 0x1C`); a slot keeps the names of its skeleton's bones (`Slot::names`, made in `mapSkeleton`);
+  `mapGroups(..., names)`: a stand-in's garment is paired with a recorded one whose bones are named as its and as many, wherever it
+  comes in the look; a clip without names pairs the garments that line up by size one after another from the first (nothing after
+  the first that differs). The self test holds the three cases. `tools\clipinfo.py` reads version 11.
+- **Dressing a stand-in as recorded by the pieces' keys (task 8, part two), as ViceHook does it (`vicehook-peddress.cpp`,
+  `vicehook-patterns.cpp`):** the ped's look object is the function of `S_PED_APPEARANCE` (ViceHook's "metaped") by the id at
+  `+0x9C`; in it a count at `+0x160` and, from `+0x168`, pointers to blocks of three entries of `0x28` bytes: the piece's definition
+  at `+0` (its item at `+0x50`, its category at `+0x54`), a record at `+8`. A piece's key is 12 bytes that start with the item and end
+  in `0xFF`: in the record's first `0x20` bytes, or built by the game's key builder (`"item_key"`: `void(key, item, gender, pack)`,
+  gender 1 when the model's `+0x264` is neither 0 nor `0xF6A70676`) with byte 10 = `0x0F`. To put a piece on a ped: the asset
+  asked for (`"asset_request"`: `void*(out[12], key[12], 0, pos[4], none, none)`) until `"asset_resident"` says it is there, then
+  `APPLY_ITEM_TO_PED(ped, key as two cells, 1)`; a piece comes off by `"metaped_remove_item"` (the id, the item, 0) or by categories
+  (`"metaped_remove"`). There are no component-variation natives in this build.
+- **The seat:** a body is seated a third of a second after the recording has it stopped at its seat (78: a sixth); the game's seat
+  takes it at once, which is the end of the entering "in one frame". The jerks of a body seated by the game in a car that stands are
+  not explained by the log; `jsync <seconds> <track>` takes a seated body by its track now, and its tick line says where the
+  recording has the body, where it is, and whether it is seated and in a vehicle.
