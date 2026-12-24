@@ -1491,6 +1491,12 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   It spent 36 steps picking the lines of the catcher field by field; at the thirty-sixth it was told to make a script instead, and
   wrote one of ten kilobytes in a step of 101 s. A task with many lines of one shape is to say from the first: one script, not a command
   a field. In the table of the catcher it kept the bone's number and its degrees apart this time.
+- **The look of a small body in another session (task 8): no component natives in this build** (`Temp/opencode/junior/natives-look.txt`,
+  by the helper: the native table has no DRAWABLE, COMPONENT, TEXTURE_VARIATION, PALETTE, HEAD_BLEND or FACE_FEATURE natives; ViceHook's
+  peddress.cpp works by the metaped's items alone, as the mod does). So the look of a body of 90 to 145 bones is its model's own, with
+  the 2 to 6 worn pieces the recording keeps of it: what differs in another session ("another altogether, a random skin colour") is what
+  the game makes of the model when a ped of it is created. A road not taken yet: to ask the model's definition for its default items and
+  to record them with the worn pieces, or to read every item of the metaped, whatever its category.
 
 ## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order and the watch of 2026-12-25)
 
@@ -1536,5 +1542,11 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   by hand (`curl`) gets `-m`; `/slots` is gone (it was llama-server's).
 - It gets the text of the task, not the repository; nothing of the user's secrets (keys, tokens) and nothing from outside the work.
   Every subagent starts with an empty context: the whole task goes into its prompt. What it answers is checked before use.
+- **Lessons of the night's runs (2026-12-25).** A task with many lines of one shape is to say from the first that one script makes the
+  table: it spent 36 steps picking the fields of the catcher's lines one command at a time, and told to write a script it wrote one in a
+  step of 101 s. The agent's prompt has the rule now. Before a launch look at `/v1/models`: after a game's session the model lies
+  unloaded (`residency cold_catalog`), the first request loads it (two minutes more); a server that is not there kills the launch at
+  once (`ECONNREFUSED`): look again in a minute, then relaunch. A server that is there but cold takes the first step in two minutes
+  and more: the first reminder finds nothing to say.
 - Before (2026-12-24) it was `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot, the model `qwen4-35b-a3b-q3`
   (`Qwen4-35B-A3B-UD-IQ3_XXS`), `--reasoning-format deepseek`: the answer came in `reasoning` and `content`.
