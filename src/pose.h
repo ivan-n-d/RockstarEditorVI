@@ -126,6 +126,6 @@ void setSkeleton(int slot, uintptr_t state);
 void setDressed(int slot, bool on);  // the body wears the recording's clothes, or is the one recorded (see mapGroups)
 void requestCapture(int slot);
 bool takeCapture(int slot, Frame& out);               // true once the requested pose has come
-void setReplay(int slot, const Layout& layout, std::vector<Bone>& bones, float at = -1.f);  // swaps bones in, and notes the clip time of the sample
+void setReplay(int slot, const Layout& layout, std::vector<Bone>& bones, float at = -1.f, const Quat* tilt = nullptr);  // swaps bones in, and notes the clip time of the sample; `tilt`: the turn to give the bones that hang off the entity (the test "tilt", build 87)
 void clearReplay(int slot);
 }  // namespace pose

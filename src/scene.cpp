@@ -28,6 +28,8 @@ struct Actor {
     V3 p0;  // where an adopted one was
     Quat q0;
     V3 last;
+    Quat lastQ;                          // the turn the mod set it with at `last` (the test "tilt")
+    bool lastQSet = false;
     double lastAt = 0;                  // when it was placed at last
     bool here = false;                  // in the picture
     bool dressed = false;               // has its look
@@ -530,8 +532,11 @@ static void sayPlayer(const char* when) {
          (int)call<bool>(N::IS_FROZEN, h), (int)call<bool>(N::IS_ENTITY_DEAD, h), p.x, p.y, p.z);
 }
 static double g_sweepAt = 0;  // while a clip is on stage the street's own life is swept away twice a second: the world's time goes on (live_time)
+static uint32_t g_sweeps = 0;
+uint32_t sweeps() { return g_sweeps; }
 static void clearWorld(bool again = false) {
     if (!g_clip || g_clip->cam.empty()) return;
+    g_sweeps++;
     V3 center = g_clip->cam.front().p;
     float radius = std::max(g_cfg.radius + 20.f, 450.f);  // far enough for what the camera of the clip can still show: the street's own cars drove through the picture in low detail at 140 m (the user, 2026-12-23)
     int gone = 0, kept = 0;
@@ -944,6 +949,16 @@ static void unfreezeAll(Ent h) {
 }
 void afterTick() {
     hudHook();
+    // The test "nospawn" (build 87): while a clip is on stage the street's life is not to spawn at all. The sweep took 3 to 13 of the street's own
+    // people away twice a second all through a clip (the logs of 83 to 85), and every such pass is a long frame of the game (66 to 140 ms,
+    // in which no script runs: "frames without a tick"): the clip stands still in it and makes two steps in the next. Each of these is for a frame.
+    if (g_cfg.noSpawn && g_open && g_clip) {
+        call(N::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME, 0.f);
+        call(N::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, 0.f);
+        call(N::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, 0.f);
+        call(N::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, 0.f);
+        call(N::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, 0.f);
+    }
     if (g_clearAt && g_open && nowSec() >= g_clearAt) {
         g_clearAt = 0;
         clearWorld();
@@ -1457,6 +1472,23 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         bool look = a.pool == Pool::Ped && !tr.player && !a.seated && a.pose >= 0 && a.lastAt > 0 && pose::replaying(a.pose) && nowSec() < g_catchUntil.load(std::memory_order_relaxed) && length(p - cam.pos) < 35.f;  // jcatch
         V3 was = {}, put = a.last;
         if (look) { Quat wq; transformOf(a.ptr, was, wq); }  // where the engine left it since the tick before
+        // The test "tilt" (build 87): the engine keeps a stand-in on foot upright (jsync, 00:36: the recording's up 22 degrees off the vertical, the body's 0.00),
+        // and the pose recorded in a tilted matrix is drawn turned by the tilt: a body in a fall lies and turns wrong. The turn the engine
+        // took off the matrix since the tick before (the body's turn now against the one the mod set then) is given to the pose's bones
+        // that hang off the entity, so that the body is drawn as the recording had it. Of a body seated by the game nothing is taken.
+        Quat tilt;
+        bool tilted = false;
+        if (g_cfg.tiltFix && a.pool == Pool::Ped && !tr.player && !a.seated && here) {
+            V3 at;
+            Quat iq;
+            transformOf(a.ptr, at, iq);
+            if (!a.lastQSet) { a.lastQ = q; a.lastQSet = true; }  // the first tick: only remembered, nothing to compare with yet
+            else {
+                tilt = mul(conj(iq), a.lastQ);
+                tilted = !(std::abs(tilt.x) < 2e-4f && std::abs(tilt.y) < 2e-4f && std::abs(tilt.z) < 2e-4f);
+                a.lastQ = q;
+            }
+        }
         bool jerk = a.jerk && pose::jerkOn();  // jjerk: the body looked at, a line a tick
         if (jerk) {
             V3 at;
@@ -1489,13 +1521,20 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             Quat iq;
             transformOf(a.ptr, is, iq);
             V3 upWas = rotate(q, V3{0, 0, 1}), upIs = rotate(iq, V3{0, 0, 1});  // build 85: the turn too: the up vector of the recording's matrix and of the body's as the engine left it (a lying body's is tilted 13 to 40 degrees)
-            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s; the up of the recording %+.2f %+.2f %+.2f, of the body %+.2f %+.2f %+.2f",
+            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s; the up of the recording %+.2f %+.2f %+.2f, of the body %+.2f %+.2f %+.2f; the turn given to the bones%s %+.3f %+.3f %+.3f %+.3f",
                  nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z, (double)is.x, (double)is.y, (double)is.z, a.seated ? 1 : 0, pose::animDetail(a.pose),
                  a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "",
-                 (double)upWas.x, (double)upWas.y, (double)upWas.z, (double)upIs.x, (double)upIs.y, (double)upIs.z);
+                 (double)upWas.x, (double)upWas.y, (double)upWas.z, (double)upIs.x, (double)upIs.y, (double)upIs.z,
+                 tilted ? "" : " (none given)", (double)tilt.x, (double)tilt.y, (double)tilt.z, (double)tilt.w);
         }
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
-            pose::clearReplay(a.pose);
+            if (g_cfg.seatPose) {  // the test "seatpose" (build 86): the seated body goes on with the recording's pose. The entering ends in the recorded seated pose, without the jump into the game's seat animation (11:53, the user: "only at the end a sharp transition"), and a body that sits from the first frame is not jerked by that animation (00:36, the truck)
+                pose::Layout seated;
+                if (tr.pose.sample(t, g_bones, &seated)) {
+                    pose::setSkeleton(a.pose, skeletonOf(a.ptr));
+                    pose::setReplay(a.pose, seated, g_bones, t);
+                }
+            } else pose::clearReplay(a.pose);
             if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync: the car it sits in, where the recording has it and where it is
                 const StateKey* s = tr.stateAt(t);
                 V3 w, vs;
@@ -1552,7 +1591,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         pose::Layout layout;
         if (tr.pose.sample(t, g_bones, &layout)) {
             pose::setSkeleton(a.pose, skeletonOf(a.ptr));
-            pose::setReplay(a.pose, layout, g_bones, t);
+            pose::setReplay(a.pose, layout, g_bones, t, tilted ? &tilt : nullptr);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
         posed += nowSec() - t1;

@@ -172,6 +172,9 @@ static void command(const std::string& line) {
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }
     else if (c == "okeys") { int on = 0; i >> on; g_cfg.outfitKeys = on != 0; logf("a stand-in of a clip of another session dressed by the keys of the recording's pieces: %d", on != 0); }
     else if (c == "hands") { int on = 0; i >> on; g_cfg.hands = on != 0; logf("the bones of the hands the frame has no channel for: %s", on ? "at a recording taken from the skeleton, on playback written into the skeleton after the pose routine" : "left as before (the measure of them goes on)"); }
+    else if (c == "seatpose") { int on = 0; i >> on; g_cfg.seatPose = on != 0; logf("a body seated by the game: %s", on ? "posed by the recording on (the test seatpose)" : "animated by the game's seat, as before"); }
+    else if (c == "tilt") { int on = 0; i >> on; g_cfg.tiltFix = on != 0; logf("the turn the engine takes off a body's matrix: %s", on ? "given to the bones that hang off the entity (the test tilt)" : "lost, as before"); }
+    else if (c == "nospawn") { int on = 0; i >> on; g_cfg.noSpawn = on != 0; logf("the street's life while a clip is on stage: %s", on ? "its densities 0, nothing spawns (the test nospawn)" : "as the game keeps it, and the sweep takes it away"); }
     else if (c == "kdef") { int on = 0; i >> on; g_cfg.keepDefault = on != 0; logf("the bones the animation of the recording left alone: %s", on ? "left to the engine" : "made unset as recorded"); }
     else if (c == "mark") { int on = 0; i >> on; g_cfg.mark = on != 0; logf("the bones of every garment of the people on stage turned one way: %d", on != 0); }
     else if (c == "nopose") i >> scene::testNoPose;
@@ -406,6 +409,8 @@ static int g_firstBy[kTickersN];  // tests: which of them began the frames
 static uint32_t g_noTick = 0, g_noTickRuns = 0, g_noTickMost = 0, g_lastTickFrame = 0, g_slow = 0;
 static double g_slowMost = 0, g_tickMs = 0;
 static uint32_t g_tickN = 0;
+static double g_tickMost = 0;         // the longest tick of the window, and whether the sweep of the street's life ran in it
+static bool g_tickMostSweep = false;
 static std::atomic<bool> g_count{false};  // the frames without a tick are counted while the editor is open or a recording goes on
 static std::atomic<bool> g_in{false};
 
@@ -416,6 +421,7 @@ static void runTick() {
     last = now;
     Lock l(g_lock);
     g_count.store(ed::s.open || rec::active(), std::memory_order_relaxed);
+    const uint32_t sweepsBefore = scene::sweeps();
     if (g_cfg.devCommands) {  // how often this runs
         static double at;
         static int n;
@@ -430,12 +436,13 @@ static void runTick() {
                 g_firstBy[i] = 0;
             }
             logf("rate: %u game frames, %d ticks, %llu presents in %.1f s; %s", f - f0, n, render::presents - p0, now - at, scene::spent(n).c_str());
-            logf("rate by: %s; frames without a tick: %u in %u runs (the longest run %u); ticks that came %.0f ms or more after the one before: %u (the longest %.0f ms); a tick takes %.2f ms on the average",
-                 by.empty() ? "none" : by.c_str(), g_noTick, g_noTickRuns, g_noTickMost, 45.0, g_slow, g_slowMost, g_tickN ? g_tickMs / g_tickN : 0.0);
+            logf("rate by: %s; frames without a tick: %u in %u runs (the longest run %u); ticks that came %.0f ms or more after the one before: %u (the longest %.0f ms); a tick takes %.2f ms on the average, the longest %.1f ms%s",
+                 by.empty() ? "none" : by.c_str(), g_noTick, g_noTickRuns, g_noTickMost, 45.0, g_slow, g_slowMost, g_tickN ? g_tickMs / g_tickN : 0.0, g_tickMost, g_tickMostSweep ? " (with a sweep of the street's life in it)" : " (no sweep in it)");
             g_noTick = g_noTickRuns = g_noTickMost = g_slow = 0;
             g_slowMost = 0;
             g_tickMs = 0;
             g_tickN = 0;
+            g_tickMost = 0;
             at = now; n = 0; f0 = f; p0 = render::presents;
         }
     }
@@ -448,6 +455,7 @@ static void runTick() {
     double ms = (nowSec() - now) * 1000.0;
     g_tickMs += ms;
     g_tickN++;
+    if (ms > g_tickMost) { g_tickMost = ms; g_tickMostSweep = scene::sweeps() != sweepsBefore; }
     if (dt > 0.045) {
         g_slow++;
         g_slowMost = std::max(g_slowMost, dt * 1000.0);

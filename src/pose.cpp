@@ -53,6 +53,13 @@ struct Slot {
     uintptr_t fromBuffer = 0;             // the body's buffer its pose frame was filled from the pass before (the engine changes it at times)
     uintptr_t passFill = 0;               // the pose frame of the pass going on as its fill named it; 0 once its pose job is done
     int32_t to[kMostGroups] = {};
+    // The test "tilt" (build 87): the engine keeps a stand-in on foot upright (jsync: the recording's up 22 degrees off the vertical, the
+    // body's 0.00), so the turn of a lying body's matrix is lost. The turn the engine took off since the tick before is given to the bones
+    // that hang straight off the entity (their parent is none)
+    Quat tilt{0, 0, 0, 1};
+    bool turned = false;
+    bool rootsSaid = false;             // the bones without a parent said of once a slot, the first time a turn is given
+    std::vector<uint32_t> roots;
     std::vector<uint32_t> names;  // the hash of each bone's name in the skeleton the slot follows, in order (mapSkeleton), to pair its garments by
     std::vector<uint16_t> hashGroups;  // the groups the names below were taken for
     std::vector<uint32_t> hashOf;        // the hash of each bone's name of the layout last captured
@@ -353,6 +360,19 @@ static bool mapSkeleton(Slot& s, const Layout& L) {
         s.groups = k.groups;
         s.arr.store(game::rd<uintptr_t>(st), std::memory_order_relaxed);
         s.bones = k.bones;
+        s.roots.clear();
+        {  // the bones without a parent: the table after the entries (a bone's entry, then its parent's entry, as snapshot and skeletonDump read it)
+            uintptr_t arr = game::rd<uintptr_t>(st);
+            const int16_t* table = arr ? (const int16_t*)(arr + (uintptr_t)k.posed * 0x60 + 0x30) : nullptr;
+            if (table) {
+                for (uint32_t b = 0; b < k.bones && b < k.posed && b < 8192; b++)
+                    if (table[b] == (int16_t)b && table[k.posed + b] < 0) s.roots.push_back(b);
+            }
+            if (s.roots.empty() || s.roots.size() > 8) {  // the root of the body alone, and at most a few of garments: more is not a reading of parents
+                s.roots.clear();
+                s.roots.push_back(0);
+            }
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         s.groups = 0;
@@ -412,6 +432,7 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
     countUses(s, rec, u);
     const Frame& f = sl.frame;
     const Layout& L = f.layout;
+    const bool turned = sl.turned && !sl.roots.empty();  // the test "tilt"
     float* fr = (float*)frame;
     static const uint32_t ones[4] = {~0u, ~0u, ~0u, ~0u};
     static const float g_identityQuat[4] = {0.f, 0.f, 0.f, 1.f};
@@ -442,7 +463,15 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
         for (uint32_t i = 0; i < take; i++) {
             uint32_t bi = b + i;
             if (s.slots[bi] == -1) continue;
-            const Bone& o = f.bones[src + i];
+            Bone turnedBone;
+            const Bone* op = &f.bones[src + i];
+            if (turned && std::find(sl.roots.begin(), sl.roots.end(), bi) != sl.roots.end()) {  // the test "tilt": a bone that hangs off the entity takes the turn the engine took off its matrix
+                turnedBone = *op;
+                turnedBone.q = mul(sl.tilt, op->q);
+                turnedBone.p = rotate(sl.tilt, op->p);
+                op = &turnedBone;
+            }
+            const Bone& o = *op;
             uint16_t pc = rec[bi * 6], qc = rec[bi * 6 + 1];
             if (g == 0 && !g_cfg.hands && takenFrom(L, src + i)) continue;  // taken from the skeleton at the recording: only with the test "hands"
             if (g == 0 && g_cfg.hands && o.qs == kValue && (qc & 0x8000 || u.shared(qc)) && t_post.n < 96 && inHand(sl, bi)) { t_post.bone[t_post.n] = bi; t_post.q[t_post.n] = o.q; t_post.n++; }
@@ -1544,6 +1573,9 @@ int acquire() {
             s.taken.clear();
             s.handPrevHas = false;
             s.told = {};
+            s.tilt = Quat{};
+            s.turned = false;
+            s.roots.clear();
             if (i >= g_top) g_top = i + 1;
             return i;
         }
@@ -1570,7 +1602,7 @@ bool takeCapture(int i, Frame& out) {
     ReleaseSRWLockExclusive(&s.lock);
     return !out.bones.empty();
 }
-void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at) {
+void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at, const Quat* tilt) {
     if (i < 0) return;
     Slot& s = g_slots[i];
     for (int n = 0; !TryAcquireSRWLockExclusive(&s.lock); n++) {
@@ -1581,6 +1613,14 @@ void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at) {
     s.frame.bones.swap(bones);
     s.sampleSeq.fetch_add(1, std::memory_order_relaxed);
     s.clipAt.store(at, std::memory_order_relaxed);
+    s.tilt = tilt ? *tilt : Quat{};
+    s.turned = tilt && !(tilt->x == 0.f && tilt->y == 0.f && tilt->z == 0.f);
+    if (s.turned && !s.rootsSaid && g_cfg.diagnostics) {  // once a slot: which bones take the turn
+        s.rootsSaid = true;
+        std::string r;
+        for (uint32_t b : s.roots) r += (r.empty() ? "" : " ") + std::to_string(b);
+        logf("pose slot %d: the bones that hang off the entity, to take the turn the engine took off the matrix: [%s] (%u bones in all)", i, r.c_str(), s.bones);
+    }
     bool mapped = mapSkeleton(s, l);  // this skeleton's groups against the layout
     s.replay.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&s.lock);

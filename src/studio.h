@@ -100,7 +100,7 @@ void otherKey(int vk, double seconds);            // for another mod alone (Meny
 void postKey(int vk);
 }
 
-namespace scene { void newOwner(); }
+namespace scene { void newOwner(); uint32_t sweeps(); }  // sweeps: how often the street's own life was taken away since the start (the rate line: the longest tick with a sweep or without)
 
 // Explosions (fx.cpp): the engine's own "add an explosion" is hooked; while a recording runs each one that goes through it is taken,
 // and on playback the clip's are made again by ADD_EXPLOSION.

@@ -1434,6 +1434,64 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   python command into its folder, not by write. One fault of reading: the column "turned" of its table has the number of the bone where
   the line says "bone N turned X degrees". A task is to say what a column is when the line has two numbers of one name.
 
+## Build 86 (2026-12-25): the test "seatpose": a body seated by the game goes on with the recording's pose
+
+- **Seen in game with build 85 (the user, 2026-12-25):** in 11:53 the getting into the car is much smoother now; one sharp transition is left,
+  from the entering into the animation of one already seated, at "00:08:33" (the editor's time: seconds and frames; about 9.1 s, the moment
+  the game's seat took the body: the limit of 0.6 s after the state key, 9.04 s in the log of 84). In 00:36 the seating is as jerky as
+  before: there the man gets into a truck at the first seconds, and the player pulls him out after. `jsync 10 1` was typed. The rest is
+  as it was.
+- **What the transition is.** At the seat the mod stopped the replay (`clearReplay`) and the game's seat animation took the body at once:
+  the recorded pose of the last key of the entering against the game's own seated pose. And a body seated from the first frames is the
+  game's all along, jerked by whatever jerks that animation in a stand-in.
+- **The test `seatpose`** (`[playback] seat_pose`, off; `seatpose 1` while a clip is looked at, scene.cpp): a body seated by the game keeps
+  the recording's pose: the sample of the tick goes into its slot as for one on foot. The entering ends in the recorded seated pose (no
+  jump), and the seated body is the recording's, not the game's. The seat itself is as before (the game holds the body in the car: the
+  entity is not placed by the mod). Off: as in 85. What may tell against it is not known yet: the game's simulation on a seated body and
+  its seat's own placing were the reasons to give a seated body to the game at first.
+- **The jumps of the helper and the spring channels at the ragdolls' starts and ends are not garbage (`snap_sim.py`), and are not to be
+  spread over keys.** About a ragdoll 40 to 99 channels of a person change in one key by more than a body can (the foot helpers 20 and
+  57 by 125 to 180 degrees, or 1.7 m; the markers of the hands 154 and 379 by 180; the springs 527 to 559 by 75 to 180), and the new
+  value stays; in walking the same channels move 0.05 m and 4 to 21 degrees a key. But they change at the moments the root is re-based
+  (the first frame of the ragdoll, the origin raised at its end) and with it: a change of frame that the other channels of the key
+  share. A rule to blend such a jump over a few keys was thought of and left: it would take the springs and the helpers out of step
+  with the body's turn.
+
+## Build 87 (2026-12-25): the turn a lying body loses is given to its bones (the test "tilt"); the street's life not to spawn (the test "nospawn"); the longest tick in the rate line
+
+- **The log of build 85's session (03:23 to 03:32; summed up by the helper, `Temp/opencode/junior/log85.txt`, 1018 lines).**
+  - **The turn of a lying body.** `jsync 10 1` in 00:36 over the fall of person 1 (294 lines of the tick): the recording's up vector is
+    tilted up to 22.48 degrees off the vertical; **the body's is 0.00 all through the fall** (5.27 while it sat in the truck: the car's
+    tilt, kept). Between the two vectors 2.92 degrees on the average, 22.48 at the most (18.79 s, 24.98 to 25.06 s). So the engine keeps a
+    stand-in on foot upright whatever matrix the mod sets, and the pose, recorded in a tilted matrix, is drawn turned by the tilt: a body
+    in a fall lies and turns wrong, and turns as the tilt changes. In 11:53 the tilt comes to 41 degrees (person 1, 20.5 s).
+  - **The frames without a tick with eight tickers.** Outside the editor: none (184 frames, 184 ticks). With a clip on stage: 2 to 10 in
+    every five seconds, each a run of one, 360 in the 92 windows; and in every such window as many ticks that came 66 to 140 ms after the
+    one before (3 to 11): **they are the long frames of the game, in which no script runs at all** (none of the eight natives is called in
+    them). Who began the frames: DOES_ENTITY_EXIST about 100 of 150, GET_FRAME_COUNT 25, GET_GAME_TIMER 20, the others single ones; so
+    the three of before were not the limit. A tick costs 0.8 to 1.8 ms. All through the clips the sweep took 3 to 13 of the street's own
+    people away twice a second (the game goes on spawning them: the road population alone is off), and the long frames come as often.
+  - The seats: 11:53, person 2: "its limbs moving at 8.53 s: the seat waits", seated at 9.03 s (the limit); 00:36: person 1 seated in
+    vehicle 22 at 11.05 s (after a wait from 10.44), persons 46 to 48 in vehicle 42 at 16.7 to 17.9 s, out again at 17.77, 16.79, 17.16 s.
+- **The test `tilt`** (`[playback] tilt_fix`, off; `tilt 1` while a clip is looked at). Each tick, for a stand-in on foot that replays,
+  the turn the engine took off its matrix since the tick before is found (the body's turn as it stands against the one the mod set then)
+  and given to the pose: `setReplay` takes it, and the write turns the bones that hang straight off the entity (no parent: found once a
+  skeleton by its table, `Slot::roots`; the root of the body, and the first bone of any garment so hung) by it, their turn and their place,
+    in the pose frame and in the copies alike. So the body is drawn as the recording had it while the engine keeps its entity upright.
+    A body seated by the game, a vehicle, the player: nothing. The first tick only remembers the turn. jsync's tick line says the turn
+    given. It is a correction one tick old: right while the tilt changes slowly, as it does in a fall.
+- **The test `nospawn`** (`[playback] no_spawn`, off; `nospawn 1`): while a clip is on stage the densities of the street's peds, scenario
+  peds, vehicles, random and parked vehicles are set to 0 every tick (`SET_*_DENSITY_MULTIPLIER_THIS_FRAME`), so that nothing spawns for
+  the sweep to take away. If the long frames go with the spawn and the sweep, they go with this.
+- **The rate line** now says the longest tick of the window and whether the sweep of the street's life ran in it: whether the long frames
+  are the mod's own work (a long tick with a sweep) or the engine's after it (a long frame, a short tick).
+- **The helper's runs of the night.** The second launch died at once (`ECONNREFUSED`: after the game's session the server stood with its
+  model unloaded, "residency cold_catalog"; the daemon was up a minute later, the model loaded again on the first request). The third:
+  begun 03:36:40, the file on disk at 03:44, done 03:44:27: eight minutes with the cold load, forty steps, the answer 512 characters.
+  It spent 36 steps picking the lines of the catcher field by field; at the thirty-sixth it was told to make a script instead, and
+  wrote one of ten kilobytes in a step of 101 s. A task with many lines of one shape is to say from the first: one script, not a command
+  a field. In the table of the catcher it kept the bone's number and its degrees apart this time.
+
 ## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order and the watch of 2026-12-25)
 
 - **The standing order (the user, 2026-12-25): routine, simple and middle tasks are given to the junior agent, so that the main agent's tokens
