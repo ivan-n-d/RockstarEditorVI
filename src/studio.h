@@ -162,7 +162,9 @@ struct Keys {  // a stand-in being dressed by the keys of the recording's pieces
     double t0 = 0, done = 0, asked = 0;  // begun; the last piece put on, or the clearing; the last request for an asset
     size_t at = 0;                       // the piece waited for
     uint32_t tries = 0;                  // how often that piece was asked for
-    uint32_t removed = 0, given = 0, refused = 0, asks = 0, waiting = 0, unworn = 0;  // of its own pieces taken off; pieces the native was asked for; it refused; requests made; the item waited for; pieces it did not put on in five tries
+    uint32_t removed = 0, given = 0, refused = 0, asks = 0, waiting = 0, unworn = 0;  // of its own pieces taken off; pieces the native was asked for; it refused; requests made; the item waited for; pieces it did not put on in
+    std::vector<double> askedAt;        // per piece of the recording: when its asset was last asked for (build 84: all of them at once)
+    std::vector<uint32_t> pieceTries;   // per piece: how often the native was asked for it five tries
 };
 int worn(uintptr_t ped, std::vector<WornKey>& out);    // what a person wears now: the key of each piece and its category; how many pieces it has, -1 where reading faulted
 int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& worn);  // each tick of a stand-in: 0 it goes on, 1 dressed, -1 given up

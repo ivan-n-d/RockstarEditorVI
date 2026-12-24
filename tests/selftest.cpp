@@ -258,6 +258,76 @@ int main() {
             CHECK(l->tracks[0].pose.sample(8 / 30.f, o) && o[0].p.z <= 0.031f && o[0].p.z >= -0.8f && o[1].qs == pose::kValue && l->tracks[0].pose.sample(9.9f / 30.f, o) && l->tracks[0].pose.sample(10.1f / 30.f, o) && o[1].qs == pose::kValue && angle(o[1].q, normalize(Quat{0, 0, 0.7071f, 0.7071f})) < 1e-2f);
         }
     }
+    {   // a moment the engine left a body without its animation in the middle of a motion (the clip of 11:53, person 1, 18.3 to 19.8 s): half the bones "unset"
+        // for a run of keys and valued again after it, and a channel that left its value two keys before the run and is back at it after. The first go
+        // across the run from the limbs as they were before to those after; the other stands where it was
+        Clip h;
+        h.id = h.name = "selftest quiet";
+        h.duration = 2.f;
+        Track p;
+        p.player = true;
+        pose::Frame fr;
+        fr.layout.groups = {40};
+        fr.layout.bones = 40;
+        fr.bones.resize(40);
+        auto aboutX = [](float a) { return Quat{std::sin(a / 2), 0, 0, std::cos(a / 2)}; };
+        for (int i = 0; i < 60; i++) {
+            p.x.push_back({i / 30.f, {float(i), 5, 5.f}, quatFromEuler({})});
+            for (int b = 0; b < 40; b++) {
+                fr.bones[b].qs = fr.bones[b].ps = pose::kValue;
+                fr.bones[b].p = {0.1f * i / 59.f, 0, 0};
+                fr.bones[b].q = b < 20 ? aboutX(0.01f * i) : aboutX(0.02f * i);
+            }
+            fr.bones[7].q = i == 13 ? Quat{0, 0.7071f, 0, 0.7071f} : i > 13 && i < 45 ? Quat{0, 1, 0, 0} : Quat{};  // away for the keys 13 to 44, and back where it was
+            if (i >= 15 && i < 45)
+                for (int b = 20; b < 40; b++) fr.bones[b].qs = fr.bones[b].ps = pose::kDefault;
+            p.pose.add(i / 30.f, fr);
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest quiet");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].pose.times.size() == 60);
+        if (l && l->tracks.size() == 1) {
+            pose::Track& q = l->tracks[0].pose;
+            std::vector<pose::Bone> o;
+            CHECK(q.read(14, o) && o[7].qs == pose::kValue && angle(o[7].q, Quat{}) < 1e-3f && angle(o[20].q, aboutX(0.28f)) < 1e-2f && o[20].ps == pose::kValue);  // the key before the run as it was, the other as it stands
+            CHECK(q.read(30, o) && o[20].qs == pose::kValue && o[20].ps == pose::kValue && angle(o[20].q, aboutX(0.28f + 0.62f * 16.f / 31.f)) < 2e-2f && near_(o[20].p.x, 0.1f * 30.f / 59.f, 2e-3f));
+            CHECK(q.read(44, o) && angle(o[20].q, aboutX(0.28f + 0.62f * 30.f / 31.f)) < 2e-2f);
+            CHECK(q.read(45, o) && angle(o[20].q, aboutX(0.9f)) < 1e-2f && q.read(50, o) && angle(o[20].q, aboutX(1.f)) < 1e-2f && q.read(20, o) && angle(o[7].q, Quat{}) < 1e-3f);
+        }
+        {   // the same, a run that ends with the track: nothing to go over to, and the limbs stand as they were before it
+            Clip h;
+            h.id = h.name = "selftest quiet end";
+            h.duration = 2.f;
+            Track p;
+            p.player = true;
+            pose::Frame fr;
+            fr.layout.groups = {40};
+            fr.layout.bones = 40;
+            fr.bones.resize(40);
+            auto aboutX = [](float a) { return Quat{std::sin(a / 2), 0, 0, std::cos(a / 2)}; };
+            for (int i = 0; i < 60; i++) {
+                p.x.push_back({i / 30.f, {float(i), 5, 5.f}, quatFromEuler({})});
+                for (int b = 0; b < 40; b++) {
+                    fr.bones[b].qs = fr.bones[b].ps = pose::kValue;
+                    fr.bones[b].p = {0.1f * i / 59.f, 0, 0};
+                    fr.bones[b].q = b < 20 ? aboutX(0.01f * i) : aboutX(0.02f * i);
+                }
+                if (i >= 30)
+                    for (int b = 20; b < 40; b++) fr.bones[b].qs = fr.bones[b].ps = pose::kDefault;
+                p.pose.add(i / 30.f, fr);
+            }
+            h.tracks.push_back(p);
+            CHECK(saveClip(h));
+            auto l = loadClip("selftest quiet end");
+            CHECK(l && l->tracks.size() == 1 && l->tracks[0].pose.times.size() == 60);
+            if (l && l->tracks.size() == 1) {
+                std::vector<pose::Bone> o;
+                CHECK(l->tracks[0].pose.read(45, o) && o[20].qs == pose::kValue && o[20].ps == pose::kValue && angle(o[20].q, aboutX(0.58f)) < 1e-2f && near_(o[20].p.x, 0.1f * 29.f / 59.f, 2e-3f)
+                      && l->tracks[0].pose.read(59, o) && angle(o[20].q, aboutX(0.58f)) < 1e-2f);
+            }
+        }
+    }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version
         auto o = loadClip(i.id);
         CHECK(o && !o->tracks.empty());

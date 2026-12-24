@@ -36,6 +36,10 @@ struct Track {
     void add(float t, const Frame& f);
     void erase(size_t k);  // a key taken out (a pose that did not go with its place: the recorder, and the load of a clip): the others are as they were
     bool sample(float t, std::vector<Bone>& out, Layout* layout = nullptr) const;  // interpolated; and in which layout
+    bool read(size_t k, std::vector<Bone>& out) const { if (k >= times.size()) return false; decode(k, out); return true; }  // one key as it is, not interpolated (the repairs of a clip at its load)
+    uint32_t owned(size_t k) const;  // how many of a key's bones have a turn of their own: a value kept in the key, or the reference pose's (not "unset", not "none"); repairQuiet, clip.cpp
+    struct Change { uint32_t bone; bool place; Bone v; };  // a bone's turn (place false) or its place given a value of its own
+    bool rekey(size_t k, const std::vector<Change>& put);  // a key with some of its channels set so: built anew, the others are as they were
     uint32_t misses = 0;  // frames not added: kMostLayouts layouts met already; not saved
     size_t bytes() const;
     uint32_t bones() const { return layouts.empty() ? 0 : layouts[0].bones; }  // of the first layout

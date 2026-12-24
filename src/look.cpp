@@ -182,7 +182,8 @@ constexpr size_t kLeastPieces = 8;  // fewer in the recording: the look is the m
 // cleared at once and a body whose look is its model's came out naked: the user, 2026-12-24); then each piece of the recording it does
 // not wear yet: its asset asked for until the game has it, and the apply-item-to-ped native. One piece a tenth of a second: the look
 // is rebuilt a frame or two after each. A piece the native was asked for five times and that is not worn is left. 0 while it goes on,
-// 1 dressed, -1 given up (forty seconds at the most).
+// 1 dressed, -1 given up (forty seconds at the most). Build 84: the assets of all the pieces are asked for at once (askedAt), while
+// its own pieces come off; each piece's tries are kept by themselves (pieceTries).
 int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& want) {
     if (k.state == 1) {
         k.state = sites2() && siteOk(S_METAPED_REMOVE_ITEM) ? 2 : -1;
@@ -195,6 +196,25 @@ int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& want) {
     if (now - k.done < 0.1) return 0;
     std::vector<WornKey> mine;
     if (worn(ped, mine) < 0) { k.state = -1; return -1; }  // what it wears now: the item in the first four bytes of each key
+    if (k.askedAt.size() != want.size()) { k.askedAt.assign(want.size(), -1e9); k.pieceTries.assign(want.size(), 0); }
+    std::vector<uint8_t> there(want.size(), 0);
+    for (size_t i = 0; i < want.size(); i++) {  // (build 84) the assets of all the pieces it does not wear yet are asked for at once, its own pieces coming off meanwhile: one asked for after another took about a second each (person 1 of the clip of 00:36: 16 asks, 19.8 s; "very slowly", the user)
+        bool wears = false;
+        for (const WornKey& m : mine) wears |= memcmp(m.key, want[i].key, 4) == 0;
+        if (wears || k.pieceTries[i] >= 5) continue;
+        alignas(16) uint8_t key[16] = {};
+        memcpy(key, want[i].key, 12);
+        int resident = assetResident(key);
+        if (resident < 0) { k.state = -1; return -1; }
+        there[i] = (uint8_t)resident;
+        if (!resident && now - k.askedAt[i] >= 1) {  // asked for again a second on, until the game has it
+            k.askedAt[i] = now;
+            k.asked = now;
+            k.asks++;
+            alignas(16) uint8_t out[16] = {};
+            if (!assetRequest(out, key, ped)) { k.state = -1; return -1; }
+        }
+    }
     for (const WornKey& m : mine) {  // its own pieces the recording has not: one off at a time, a quarter of a second between (the look is rebuilt)
         uint32_t item;
         memcpy(&item, m.key, 4);
@@ -211,36 +231,25 @@ int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& want) {
         return 0;
     }
     for (size_t i = 0; i < want.size(); i++) {
+        if (k.pieceTries[i] >= 5) continue;  // asked for five times and not worn: left
         bool wears = false;
         for (const WornKey& m : mine) wears |= memcmp(m.key, want[i].key, 4) == 0;
         if (wears) continue;
-        if (k.at != i) { k.at = i; k.tries = 0; }
-        if (k.tries >= 5) continue;  // asked for five times and not worn: left
-        alignas(16) uint8_t key[16] = {};
-        memcpy(key, want[i].key, 12);
         uint32_t item;
-        memcpy(&item, key, 4);
+        memcpy(&item, want[i].key, 4);
         k.waiting = item;
-        int resident = assetResident(key);
-        if (resident < 0) { k.state = -1; return -1; }
-        if (!resident) {
-            if (now - k.asked >= 1) {
-                k.asked = now;
-                k.asks++;
-                alignas(16) uint8_t out[16] = {};
-                if (!assetRequest(out, key, ped)) { k.state = -1; return -1; }
-            }
-            return 0;
-        }
+        if (!there[i]) return 0;  // the game has its asset not yet
         uint64_t lo, hi;
-        memcpy(&lo, key, 8);
-        memcpy(&hi, key + 8, 4);
+        memcpy(&lo, want[i].key, 8);
+        memcpy(&hi, want[i].key + 8, 4);
         bool on = call<bool>(N::OUTFIT_WEAR, handleOf(ped), game::Ent{lo, hi}, (uint64_t)1);  // apply-item-to-ped: the piece by its key, the flag 1 as the game's own equip passes it
         k.done = now;
+        k.at = i;
         k.given++;
-        k.tries++;
+        k.pieceTries[i]++;
+        k.tries = k.pieceTries[i];
         if (!on) k.refused++;
-        if (k.tries >= 5) k.unworn++;
+        if (k.pieceTries[i] >= 5) k.unworn++;
         return 0;
     }
     k.state = 3;

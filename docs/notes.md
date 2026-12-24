@@ -1333,15 +1333,85 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   seat in vehicle 22 at 50.40 s: on foot again, posed by the recording" (build 81's rule at work).
 - **What they held (build 81's rule, the recording of 11:38):** 228 looks found a weapon in its holster: not put into a stand-in's hand.
 
-## The helper: a local model on this machine (the user's word, 2026-12-24)
+## Build 84 (2026-12-25): the moments the engine left a body without its animation; the seat waits for the limbs; the assets of the pieces asked for at once
 
-- `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot (`-np 1`): OpenAI's shapes; `GET /health`, `GET /v1/models`,
-  `GET /slots` (`is_processing`), `POST /v1/chat/completions` (`"model": "qwen4-35b-a3b-q3"`, `--jinja`, `--reasoning-format
-  deepseek`: the answer comes in `reasoning` and `content`), context 196608, multimodal (`mmproj-F16.gguf`). Loaded on 2026-12-24:
-  `D:\\llama\\Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` (alias `qwen4-35b-a3b-q3`); on the disk also
-  `Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf`, to be loaded by the user (the server is started by hand).
-- **One slot:** while it works (a prompt of tens of thousands of tokens takes it minutes) a request waits and gets nothing: look at
-  `/slots` first, and give every call a timeout. The user lets it be given simple and middle tasks to spare the main agent's tokens:
-  summaries of log excerpts, sorting lines, writing small scripts after an exact description. What it answers is checked before it
-  goes into the mod: it is told the task, not the repository, and nothing of the user's (keys, paths outside the work, the game's
-  files) goes to it beyond the task's text.
+- **The logs of the three sessions of build 83 (0033, 0039, the current one; summed up by the helper, `junior84_logs.txt` in the Temp folder).**
+  - `jcatch`: the entity is where the mod put it and the skeleton equals the recording in every tick it looked at, person 2 through the
+    getting into the car too (6.8 to 8.3 s of 11:53). The only body far off its recording was person 4 (bone 534, 1.22 m, 168 degrees,
+    for five ticks after a rewind: a bone a simulation drives, as in build 73; not a jerk).
+  - `rate`: in every window of five seconds 141 to 146 ticks of the mod on 150 to 151 game frames: **4 to 9 per cent of the frames have
+    no tick** (none of the three natives the tick hangs on is called in them). In such a frame the clip time does not go on, in the next
+    it makes two steps. A small unevenness over everything, which the player has not. Not mended: it wants a call of the mod's own every
+    frame.
+  - `okeys 1` in the session of 00:40 (the clip of 00:36, recorded in the session before): of 20 people one was dressed by the keys
+    (person 1, 22 pieces: "16 pieces put on, 16 asks for an asset, 15 of its own pieces taken off", 19.77 s); the other 19 have 1 to 7
+    pieces in the recording and are left as their model has them (the rule of 83: fewer than eight). The asks went one after another:
+    a piece's asset was waited for before the next was asked for.
+- **The lying bodies thrown (task 18): a second cause in the recording.** Person 1 of 11:53 lies from 16.5 s on (the origin on the
+  ground, the root at it). From 18.290 to 19.790 s (45 keys) the frame has a turn of its own for 235 to 297 bones only, against 722
+  before and 643 after: **487 bones are "unset"** (the marker) for that while and valued again at once (the helpers of the legs and the
+  arms, the fingers, the springs), while the main bones go on being written (the ragdoll at rest). The camera left the body just then (1.9 m
+  at 18.2 s, 7.4 m at 19.2 s, 12.3 m at 19.8 s): out of the picture for its animation, as Redemption Editor's `peds-puppets.md` says of
+  a ped off screen ("its rows stay unwritten, and the finalizer takes the bind pose"). Played as it stands, the stand-in shows 487 bones
+  at rest for a second and a half and snaps back: "the lying bodies are thrown, now in other directions" (the user, build 83). Two
+  channels of the run go the other way: the bones 154 and 379 (right after `IK_L_Hand` 153 and `IK_R_Hand` 378) are written 1.67 m from
+  where they were, turned 180 degrees, from two keys before the run, and are back at their old value to the bit after it.
+  A sim of the rule over the clips (`quiet84b.py`): such runs are in every clip, a second or two long, 300 to 800 channels each: person 1
+  of 11:53 twice (11.19 to 12.16 s, idle, 808 channels; 18.29 to 19.79, 819), person 1 of 00:36 (19.17 to 20.03, 678), person 2 of 11.38
+  (11.01 to 12.30, 699), persons 75 and 79 of 11.38 (dead and ragdoll, 978 and more); person 5 of 11.53 walking 5.8 m from the camera
+  (32.44 to 33.15 s: 589 bones with a turn to 346 and back, 478 channels).
+- **`repairQuiet` (clip.cpp, at the load, after the three others).** A run of keys of one layout, three seconds at the most, in which a
+  quarter or more of the turns are missing against the most within four seconds each way, the keys about the run whole (or the run ends
+  in a gap of erased keys, or with the track: then the limbs stand as they were before). A channel "unset" through a stretch of the run
+  and valued on both sides goes across from its value before to its value after (nlerp and lerp, written key by key: `Track::rekey`
+  builds the key anew); a channel valued through the run that leaves its value of before (0.5 m or 120 degrees; the leaving is looked
+  for three keys back) and is back at it after stands where it was. Over the clips, by the load: 11.53 five runs (2553 channels), 00.36
+  four (729), 11.38 fifteen (4827) and six (264), 05.01 three (179). `Track::owned(k)` counts the bones with a turn of their own: a
+  value kept in the key **or the reference pose's** (the first count, of the kept only, took the keys after a ragdoll for quiet: a
+  lying body's turns are the reference's, not written out).
+- **The seat (task 1).** The state is asked for five times a second; the recording has the last of the entering after the key that says
+  "in a vehicle": person 2 of 11.53 was seated at 8.43 s while its limbs still turned 13 to 43 degrees a key until 8.66. Build 84: with
+  the car standing the body waits while a bone turns more than ten degrees in a quarter of a second (the pose sampled at t and at
+  t + 0.25), a second after the state key at the most; said once a state key ("the recording still has its limbs moving: the seat
+  waits"). A moving car takes it at once, as before.
+- **`okeys`: the assets of all the pieces asked for at once** (`look.cpp`, `Keys::askedAt`, `pieceTries`), while the stand-in's own
+  pieces come off; each is asked for again a second on until the game has it; then the pieces are put on one a tenth of a second, as
+  before; each piece's five tries kept by themselves (before, the tries were those of the piece waited for, and a piece left was asked
+  again on the next call).
+- **The self test grows by two clips** ("selftest quiet": a run in the middle, and a channel away and back; "selftest quiet end": a run
+  that ends with the track). Two faults of index in the first `repairQuiet` were found by it and by AddressSanitizer (the key before
+  the run read out of `pre`; the list of changes one key short): **after a change of the load, run the self test under AddressSanitizer
+  with the real clips copied into `build/Release/RockstarEditor/Clips`** (it loads whatever lies there: five clips, 17 s, clean).
+- **The reader in the Temp folder** reads format 13 now (`clipread.py`: a bitmap a layout of the bones taken from the skeleton). New
+  there: `quiet84.py` (quiet runs in the ragdolls), `quiet84b.py` (the rule of the load over whole clips), `lying84.py` (three keys of
+  one person against a start pose), `fling84.py` (bones that jump in one key), `bonenames84.py` (names of bones by candidates hashed
+  with joaat). Bone indexes of a big body (person 1 of 11:53, layout 1, 918 bones): 0 `SKEL_ROOT`, 1 `SKEL_Pelvis`, 2 to 7 the left leg,
+  10 `IK_L_Foot`, 19 `PH_L_Foot`, 38 to 43 the right leg, 46 `IK_R_Foot`, 55 `PH_R_Foot`, 106 to 111 the spine, 114 to 117 the left arm,
+  118 to 148 the left fingers, 153 `IK_L_Hand`, 161 `PH_L_Hand`, 218 `SKEL_Neck1`, 339 to 342 the right arm, 378 `IK_R_Hand`. The Vice
+  Viewer list has no bone names.
+- **Not found by the logs:** what jerks through the getting into the car while the body is on foot (the skeleton is the recording at
+  every tick looked at; the vehicle stands still to 7.86 s and is set anew each tick until the seating: the matrix setter on a standing
+  car made a seated body jerk once (build 70), whether it tells on one on foot is not measured).
+- **The helper's first task (2026-12-25): a summary of the three logs in nine questions, into `junior84_logs.txt` (1332 lines, the
+  file written some fifteen to twenty minutes after the start).** Right in what I checked against the logs (the sections of the last
+  session), in the format asked for; the table of the dressing (question 4) is mechanical (a person "as its model has it" is counted
+  with 0.00 s), so its numbers are to be read, not taken. Good for: such extractions, with the questions numbered and the format given.
+
+## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order of 2026-12-25)
+
+- **The standing order (the user, 2026-12-25): routine, simple and middle tasks are given to the junior agent, so that the main agent's tokens
+  and the user's money are spared. It is to be used regularly and from the start of a work, not remembered when all else is done.**
+- Where it is (2026-12-25): the server "ocak" at `http://127.0.0.1:8090/v1`, OpenAI's shapes; `GET /health`, `GET /v1/models` (one model,
+  `Qwen4-35B-A3B-UD-IQ4_XS`, "Qwen 4 Q4XS", text only, the engine native-vulkan, the residency `warm_sleep`). In opencode it is the provider
+  `ocak` ("Ocak (local)") and the model `ocak/Qwen4-35B-A3B-UD-IQ4_XS`, with the variants `low`, `high` and `xhigh`: a subagent is started
+  with the model `ocak/Qwen4-35B-A3B-UD-IQ4_XS#high`. The server is the user's: never started, stopped or reloaded by the agent.
+- It starts slowly: the model loads for about a minute, the prompt is read for one or two minutes more (about 1000 tokens/s), then it answers
+  at about 45 tokens/s; its context is 190k tokens. It works on the user's PC and takes much of it: nothing heavyweight is run alongside it
+  (no build, no analysis of clips by the main agent) while it works.
+- What it is given: summaries of log excerpts, sorting and counting lines, a small script after an exact description; it may write code, and
+  what it wrote is read before any of it goes into the mod. It gets the text of the task, not the repository; nothing of the user's (keys,
+  tokens) and nothing from outside the work. It is told which files it may read and that it changes nothing (no git, nothing under
+  `D:\Games\GTA`, never the game). Every subagent starts with an empty context: the whole task goes into its prompt.
+- One request at a time: a second one waits and gets nothing; a call by hand (`curl`) gets `-m`. `/slots` is gone (it was llama-server's).
+- Before (2026-12-24) it was `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot, the model `qwen4-35b-a3b-q3`
+  (`Qwen4-35B-A3B-UD-IQ3_XXS`), `--reasoning-format deepseek`: the answer came in `reasoning` and `content`.

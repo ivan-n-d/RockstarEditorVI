@@ -1656,26 +1656,17 @@ static Quat unpackQuat(const uint8_t* p) {
     return {c[0], c[1], c[2], c[3]};
 }
 
-void Track::add(float t, const Frame& f) {
-    size_t s = 0;
-    while (s < layouts.size() && !(layouts[s] == f.layout)) s++;
-    if (s == layouts.size()) {  // a layout not met before: its first frame is the reference pose
-        if (layouts.size() >= kMostLayouts) { misses++; return; }
-        layouts.push_back(f.layout);
-        refs.push_back(f.bones);
-    }
-    const Layout& layout = layouts[s];
-    const std::vector<Bone>& ref = refs[s];
+// A key's bytes: the masks of the bones whose turn and whose place differ from the layout's reference pose, then those turns (six bytes
+// each) and those places (twelve each); "unset" is six or twelve 0xFF, and the largest of the three numbers of a turn is never written
+static void buildKey(const Layout& layout, const std::vector<Bone>& bones, const std::vector<Bone>& ref, std::vector<uint8_t>& data) {
     uint32_t n = layout.bones, mb = (n + 7) / 8;
-    offsets.push_back(data.size());
-    times.push_back(t);
-    seg.push_back((uint8_t)s);
     size_t at = data.size();
     data.resize(at + 2 * mb + n * 18);
     uint8_t *qm = &data[at], *pm = qm + mb, *o = pm + mb;
     memset(qm, 0, 2 * mb);
+    n = (uint32_t)std::min<size_t>({n, bones.size(), ref.size()});
     for (uint32_t i = 0; i < n; i++) {
-        const Bone &b = f.bones[i], &r = ref[i];
+        const Bone &b = bones[i], &r = ref[i];
         if (!b.qs) continue;
         bool same = b.qs == r.qs;
         if (same && b.qs == kValue) {
@@ -1689,7 +1680,7 @@ void Track::add(float t, const Frame& f) {
         o += 6;
     }
     for (uint32_t i = 0; i < n; i++) {
-        const Bone &b = f.bones[i], &r = ref[i];
+        const Bone &b = bones[i], &r = ref[i];
         if (!b.ps) continue;
         if (b.ps == r.ps && (b.ps == kDefault || (std::abs(b.p.x - r.p.x) < 2e-4f && std::abs(b.p.y - r.p.y) < 2e-4f && std::abs(b.p.z - r.p.z) < 2e-4f))) continue;
         pm[i >> 3] |= 1 << (i & 7);
@@ -1698,6 +1689,60 @@ void Track::add(float t, const Frame& f) {
         o += 12;
     }
     data.resize(o - data.data());
+}
+
+void Track::add(float t, const Frame& f) {
+    size_t s = 0;
+    while (s < layouts.size() && !(layouts[s] == f.layout)) s++;
+    if (s == layouts.size()) {  // a layout not met before: its first frame is the reference pose
+        if (layouts.size() >= kMostLayouts) { misses++; return; }
+        layouts.push_back(f.layout);
+        refs.push_back(f.bones);
+    }
+    offsets.push_back(data.size());
+    times.push_back(t);
+    seg.push_back((uint8_t)s);
+    buildKey(layouts[s], f.bones, refs[s], data);
+}
+uint32_t Track::owned(size_t k) const {
+    static const uint8_t ff[6] = {255, 255, 255, 255, 255, 255};
+    if (k >= times.size() || k >= offsets.size() || k >= seg.size()) return 0;
+    uint32_t s = seg[k];
+    if (s >= layouts.size() || s >= refs.size()) return 0;
+    uint32_t n = layouts[s].bones, mb = (n + 7) / 8;
+    const std::vector<Bone>& ref = refs[s];
+    size_t a = offsets[k], b = k + 1 < offsets.size() ? offsets[k + 1] : data.size();
+    if (a > b || a + 2 * mb > b || b > data.size()) return 0;
+    const uint8_t *qm = &data[a], *o = qm + 2 * mb;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; i++) {  // the turns come first, a kept one after another
+        bool kept = (qm[i >> 3] >> (i & 7) & 1) != 0 && o + 6 <= data.data() + b;
+        if (kept) {
+            if (memcmp(o, ff, 6) != 0) count++;  // a value written in the key
+            o += 6;
+        } else if (i < ref.size() && ref[i].qs == kValue) count++;  // as the reference pose: a value of its own, only not written out
+    }
+    return count;
+}
+bool Track::rekey(size_t k, const std::vector<Change>& put) {
+    if (k >= times.size() || k >= offsets.size() || k >= seg.size() || seg[k] >= layouts.size() || put.empty()) return false;
+    std::vector<Bone> all;
+    decode(k, all);
+    for (const Change& c : put) {
+        if (c.bone >= all.size()) continue;
+        if (c.place ? all[c.bone].ps == kNone : all[c.bone].qs == kNone) continue;  // no channel in the frame for this bone: nothing to give
+        if (c.place) { all[c.bone].p = c.v.p; all[c.bone].ps = kValue; }
+        else { all[c.bone].q = c.v.q; all[c.bone].qs = kValue; }
+    }
+    std::vector<uint8_t> fresh;
+    fresh.reserve((size_t)(offsets[std::min(k + 1, offsets.size() - 1)] - offsets[k]) + 18 * put.size());
+    buildKey(layouts[seg[k]], all, refs[seg[k]], fresh);
+    size_t a = offsets[k], b = k + 1 < offsets.size() ? offsets[k + 1] : data.size();
+    if (a > b || b > data.size()) return false;
+    data.erase(data.begin() + (std::ptrdiff_t)a, data.begin() + (std::ptrdiff_t)b);
+    data.insert(data.begin() + (std::ptrdiff_t)a, fresh.begin(), fresh.end());
+    for (size_t i = k + 1; i < offsets.size(); i++) offsets[i] += fresh.size() - (b - a);
+    return true;
 }
 void Track::erase(size_t k) {
     if (k >= times.size()) return;

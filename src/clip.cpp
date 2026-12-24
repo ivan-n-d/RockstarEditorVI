@@ -497,6 +497,123 @@ static void repairStale(Clip& c) {
     }
     if (runs) logf("the bodies that lay still after their ragdoll while the engine set them up as standing, the limbs kept those of the ragdoll, mended at the load: %u runs, %u pose keys left out, the place held where the body lay", runs, keys);
 }
+// A moment the engine did not animate a body that lay in the middle of a motion: out of the picture for its animation, or asleep in
+// its ragdoll. For a second or two far fewer bones have a turn of their own in the keys, and the others are "unset" there, valued
+// again after. Played as it stands, hundreds of its bones take the rest pose for that while and snap back (person 1 of the clip of
+// 11:53, 18.3 to 19.8 s: 487 bones, as the player walked away from the body; "the lying bodies are thrown", the user, 2026-12-24).
+// Known by the count: a run of keys of one layout, three seconds at the most, in which a quarter or more of the turns the keys about
+// it have (four seconds each way) are missing, the keys about the run whole. A channel "unset" through a stretch of the run and valued
+// on both sides of the stretch goes across from its value before to its value after; and one valued through the run that leaves its
+// value of before by half a metre or 120 degrees and is back at it after (the markers of the hands' IK in that clip: 1.67 m away for
+// a second and a half) stands where it was. Build 84.
+static void repairQuiet(Clip& c) {
+    uint32_t runs = 0, channels = 0;
+    std::vector<pose::Bone> a, z;
+    std::vector<std::vector<pose::Bone>> run, pre;
+    std::vector<std::vector<pose::Track::Change>> put;
+    auto turn = [](const Quat& x, const Quat& y) {
+        float n = std::sqrt((x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w) * (y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w));
+        if (!(n > 0.f)) return 0.f;
+        return (float)(2.0 * std::acos(std::min(1.0, std::abs((double)(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) / n))) * 57.295779513);
+    };
+    constexpr size_t back = 3;  // how many keys before the run a channel's leaving its value is looked for
+    for (auto& t : c.tracks) {
+        if (t.type != 0 || t.pose.times.size() < 4) continue;
+        pose::Track& p = t.pose;
+        size_t N = p.times.size();
+        std::vector<uint32_t> own(N), base(N, 0);
+        for (size_t i = 0; i < N; i++) own[i] = p.owned(i);
+        for (size_t i = 0; i < N; i++) {  // the most turns of their own among the keys of its layout within four seconds each way
+            size_t lo = i, hi = i + 1;
+            while (lo > 0 && p.seg[lo - 1] == p.seg[i] && p.times[i] - p.times[lo - 1] <= 4.f) lo--;
+            while (hi < N && p.seg[hi] == p.seg[i] && p.times[hi] - p.times[i] <= 4.f) hi++;
+            for (size_t j = lo; j < hi; j++) base[i] = std::max(base[i], own[j]);
+        }
+        auto quiet = [&](size_t i) { return own[i] * 4 <= base[i] * 3 && own[i] + 8 <= base[i]; };  // a quarter missing at the least, and eight bones
+        size_t s = 1;
+        while (s + 1 < N) {
+            if (p.seg[s] != p.seg[s - 1] || !quiet(s) || quiet(s - 1)) { s++; continue; }
+            size_t e = s;
+            while (e + 1 < N && p.seg[e + 1] == p.seg[s] && quiet(e + 1)) e++;
+            size_t n = e + 1;  // the key after the run
+            bool whole = n < N && p.seg[n] == p.seg[s] && !quiet(n) && p.times[n] - p.times[s - 1] <= 3.f;
+            // ...or the run ends in a gap (the keys after it taken out: a body that lay on, repairStale) or with the track: nothing to go over to, and the limbs stand as they were before
+            bool open = !whole && (n >= N || p.times[n] - p.times[e] > 1.f);
+            if (!(whole || open)) { s = n; continue; }
+            bool ok = whole ? p.read(s - 1, a) && p.read(n, z) && !a.empty() && a.size() == z.size() : p.read(s - 1, a) && !a.empty();
+            if (ok) {
+                run.resize(e - s + 1);
+                for (size_t i = s; ok && i <= e; i++) ok = p.read(i, run[i - s]) && run[i - s].size() == a.size();
+            }
+            if (ok) {  // the keys before the run that a channel's leaving its value is looked for
+                pre.clear();
+                for (size_t j = 1; j <= back && s > j && p.seg[s - 1 - j] == p.seg[s]; j++) {
+                    pre.emplace_back();
+                    ok = p.read(s - 1 - j, pre.back()) && pre.back().size() == a.size();
+                }
+            }
+            if (ok) {
+                const size_t first = s - 1 - pre.size();  // the earliest key anything is written to is the one after it
+                put.assign(e - first + 1, {});  // a list of changes for each key from `first` to the last of the run
+                size_t fixed = 0;
+                for (size_t b = 0; b < a.size(); b++) {
+                    for (int kind = 0; kind < 2; kind++) {
+                        auto state = [&](const pose::Bone& o) { return kind ? o.ps : o.qs; };
+                        auto same = [&](const pose::Bone& x, const pose::Bone& y) { return kind ? length(x.p - y.p) <= 0.005f : turn(x.q, y.q) <= 1.f; };
+                        // "unset" through a stretch of the run and valued on both sides of the stretch: across, from the value before it to the value after
+                        size_t i = 0;
+                        while (i < run.size()) {
+                            if (state(run[i][b]) != pose::kDefault) { i++; continue; }
+                            size_t u = i;
+                            while (i < run.size() && state(run[i][b]) == pose::kDefault) i++;
+                            const pose::Bone& from = u ? run[u - 1][b] : a[b];
+                            const pose::Bone& to = i < run.size() ? run[i][b] : open ? from : z[b];
+                            size_t k0 = s - 1 + u, k1 = s + i;
+                            if (state(from) == pose::kValue && state(to) == pose::kValue) {
+                                for (size_t k = k0 + 1; k < k1; k++) {
+                                    float f = (float)(k - k0) / (float)(k1 - k0);
+                                    pose::Track::Change ch{(uint32_t)b, kind != 0, {}};
+                                    if (kind) ch.v.p = lerp(from.p, to.p, f);
+                                    else {
+                                        float d = from.q.x * to.q.x + from.q.y * to.q.y + from.q.z * to.q.z + from.q.w * to.q.w, g = d < 0 ? -f : f, h = 1 - f;
+                                        ch.v.q = normalize(Quat{from.q.x * h + to.q.x * g, from.q.y * h + to.q.y * g, from.q.z * h + to.q.z * g, from.q.w * h + to.q.w * g});
+                                    }
+                                    put[k - first].push_back(ch);
+                                }
+                                fixed++;
+                            }
+                        }
+                        // valued before the run and after it, and in the keys between far from the value it is back at: they stand where that value was
+                        if (open || state(a[b]) != pose::kValue || state(z[b]) != pose::kValue) continue;
+                        size_t j = 0;  // the key s - 1 - j: the nearest one before the run that has the value of after
+                        while (j <= pre.size() && !(j ? same(pre[j - 1][b], z[b]) : same(a[b], z[b]))) j++;
+                        if (j > pre.size()) continue;  // no such key within the three looked for: not a leaving and a return
+                        size_t h = s - 1 - j;
+                        const pose::Bone& from = j ? pre[j - 1][b] : a[b];
+                        float worst = 0.f;
+                        bool valued = true;
+                        for (size_t k = h + 1; valued && k < n; k++) {
+                            const pose::Bone& o = k < s - 1 ? pre[s - 2 - k][b] : k == s - 1 ? a[b] : run[k - s][b];  // the keys before the run (s - 2 back), the one just before it, the run
+                            valued = state(o) == pose::kValue;
+                            worst = std::max(worst, kind ? length(o.p - from.p) : turn(o.q, from.q));
+                        }
+                        if (!valued || worst < (kind ? 0.5f : 120.f)) continue;
+                        for (size_t k = h + 1; k < n; k++) put[k - first].push_back({(uint32_t)b, kind != 0, from});
+                        fixed++;
+                    }
+                }
+                if (fixed) {
+                    for (size_t k = first + 1; k <= e; k++)
+                        if (!put[k - first].empty()) p.rekey(k, put[k - first]);
+                    runs++;
+                    channels += (uint32_t)fixed;
+                }
+            }
+            s = n;
+        }
+    }
+    if (runs) logf("the moments the engine left a body without its animation in the middle of a motion (out of the picture for it, or asleep in its ragdoll), mended at the load: %u runs, %u channels carried across, from the limbs as they were before to those after", runs, channels);
+}
 static void repairSeats(Clip& c) {
     uint32_t right = 0, other = 0, none = 0;
     for (auto& t : c.tracks) {
@@ -633,6 +750,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     repairRebase(*c);
     repairFlash(*c);
     repairStale(*c);
+    repairQuiet(*c);
     extendTracks(*c);
     c->objects = 0;
     for (const auto& t : c->tracks) c->objects += t.type == 2;

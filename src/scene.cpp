@@ -62,6 +62,7 @@ struct Actor {
     V3 seatLocal;                       // where the recording had the body in its car as it was seated: let out of the seat when the recording has it away from there
     bool seatHas = false;
     float seatSaid3 = -1.f;             // the key last said of as one it left its seat in
+    float seatSaid4 = -1.f;             // the key last said of as one whose seat waits for its limbs
     bool jerk = false;                  // jjerk looks at this body
     struct Tick { float t = 0, e[3] = {}, dp = 0, dq = 0, ro = 0; uint32_t pb = 0; };  // jcatch: what a tick found
     Tick tick[16] = {};
@@ -650,6 +651,32 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
         V3 behind;
         bool settled = (!tr.at(t + 0.25f, ahead, z) || length(ahead - p) <= 0.12f) && (!tr.at(t - 0.35f, behind, z) || length(behind - p) <= 0.12f);  // stopped there for a third of a second: the origin stops before the last of the limbs has come in, and the game's seat ends the entering at once (the user: "the last of it plays as if in one frame")
         if (!moving && !settled) return false;
+        // The limbs too (build 84): the state is asked for five times a second, and the recording has the last of the entering (an arm
+        // coming in, the door) a quarter of a second after it says "in a vehicle"; the game's seat ended the entering at once, and the
+        // body jumped from the limbs half-way in to those of the seat ("the worst of the jerks is at the end of the seating", the user,
+        // 2026-12-24; person 2 of the clip of 11:53: seated at 8.43 s, the limbs turning 13 to 43 degrees a key until 8.66). While a
+        // bone turns more than ten degrees in a quarter of a second the body waits on foot, posed by the recording; a second after the
+        // state key at the most, then the game's seat takes it as before.
+        if (!moving && t - k->t < 0.6f) {
+            static thread_local std::vector<pose::Bone> limbs, after;
+            if (tr.pose.sample(t, limbs) && tr.pose.sample(t + 0.25f, after)) {
+                bool still = true;
+                size_t m = std::min(limbs.size(), after.size());
+                for (size_t i = 0; still && i < m; i++) {
+                    if (!(limbs[i].qs == pose::kValue && after[i].qs == pose::kValue)) continue;
+                    const Quat &x = limbs[i].q, &y = after[i].q;
+                    float n = std::sqrt((x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w) * (y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w));
+                    still = !(n > 0.f) || (float)(2.0 * std::acos(std::min(1.0, std::abs((double)(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) / n))) * 57.295779513) <= 10.f;
+                }
+                if (!still) {
+                    if (g_cfg.diagnostics && a.seatSaid4 != k->t) {
+                        a.seatSaid4 = k->t;
+                        logf("person %d: the recording still has its limbs moving at %.2f s: the seat waits", a.track, t);
+                    }
+                    return false;
+                }
+            }
+        }
     }
     double now = nowSec();
     if (now < a.seatAt) return false;
