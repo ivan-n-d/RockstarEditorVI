@@ -15,6 +15,10 @@ struct Layout {  // bones per group: how bone indexes of one skeleton map to ano
     bool operator==(const Layout& o) const { return groups == o.groups; }
 };
 struct Frame { Layout layout; std::vector<Bone> bones; };
+// A hole of the capture: the root of a key (the origin's place with the root bone's place in the pose) lower by depth than in both the
+// keys next to it. The engine changes the origin of a body a frame before its pose follows (a ragdoll's first frame), and once in a
+// while the frame holds a pose that does not go with the origin for one key: in both the body is under the ground for that key.
+inline bool holeKey(float rootBefore, float rootThere, float rootAfter, float depth = 0.3f) { return rootThere < rootBefore - depth && rootThere < rootAfter - depth; }
 
 // A recorded pose track: per layout a reference pose, then per key only the bones that differ from it. A body changes
 // its layout when it takes something in hand or loses a hat: such frames go on in the same track, in a second layout.
@@ -27,6 +31,7 @@ struct Track {
     std::vector<uint64_t> offsets;
     std::vector<uint8_t> data;
     void add(float t, const Frame& f);
+    void erase(size_t k);  // a key taken out (a pose that did not go with its place: the recorder, and the load of a clip): the others are as they were
     bool sample(float t, std::vector<Bone>& out, Layout* layout = nullptr) const;  // interpolated; and in which layout
     uint32_t misses = 0;  // frames not added: kMostLayouts layouts met already; not saved
     size_t bytes() const;
@@ -49,6 +54,19 @@ extern std::atomic<uint32_t> askedUpdate;      // lod.cpp: the asks to update a 
 extern std::atomic<uint32_t> g_badBones;       // passes whose skeleton held a value that is no number or too large
 extern std::atomic<uint32_t> animLodFixed;     // the detail of an animation object set back to 0 (lod.cpp)
 void farLet();                                 // scene.cpp, for each person on stage let to the engine's own detail (jslots says and resets)
+// What was seen of the bones of a body's hands at the captures of a recording (pose.cpp): the log of a recording
+struct HandStat {
+    uint32_t looks = 0;        // captures that looked
+    uint32_t bones = 0;        // looks at a bone of the hands the frame had no channel for
+    uint32_t none = 0, shared = 0, marker = 0;  // ... its channel: none, one shared with other bones, one with the "unset" marker
+    uint32_t other = 0;        // ... its entry in the skeleton turned more than 5 degrees from the model's rest
+    float otherMax = 0.f;
+    uint32_t moved = 0;        // ... its entry turned more than 3 degrees since the capture before
+    float movedMax = 0.f;
+    uint32_t taken = 0;        // ... taken from the skeleton (the test "hands")
+    uint32_t later = 0, laterBones = 0;  // other evaluations of the same skeleton after a capture, and the bones of the hands they had a channel for
+};
+HandStat handStat(int slot);
 int animDetail(int slot);                   // the detail the body's animation object goes by (0 best, 3 far), -1 when no pose job of it was seen
 uintptr_t bodyOf(int slot);                   // the record of the body a job of the slot's names itself by, 0 when none
 void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)

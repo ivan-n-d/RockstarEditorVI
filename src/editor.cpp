@@ -170,6 +170,7 @@ static void command(const std::string& line) {
     else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }
+    else if (c == "hands") { int on = 0; i >> on; g_cfg.hands = on != 0; logf("the bones of the hands the frame has no channel for: %s", on ? "at a recording taken from the skeleton, on playback written into the skeleton after the pose routine" : "left as before (the measure of them goes on)"); }
     else if (c == "kdef") { int on = 0; i >> on; g_cfg.keepDefault = on != 0; logf("the bones the animation of the recording left alone: %s", on ? "left to the engine" : "made unset as recorded"); }
     else if (c == "mark") { int on = 0; i >> on; g_cfg.mark = on != 0; logf("the bones of every garment of the people on stage turned one way: %d", on != 0); }
     else if (c == "nopose") i >> scene::testNoPose;

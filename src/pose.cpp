@@ -56,6 +56,15 @@ struct Slot {
     std::vector<uint32_t> names;  // the hash of each bone's name in the skeleton the slot follows, in order (mapSkeleton), to pair its garments by
     std::vector<uint16_t> hashGroups;  // the groups the names below were taken for
     std::vector<uint32_t> hashOf;        // the hash of each bone's name of the layout last captured
+    // The bones of the hands (the body's own group): from the hand's bone to the neck's on the left, as many on the right, by the names; -1 where not found
+    int32_t handL[2] = {-1, -1}, handR[2] = {-1, -1};
+    std::vector<Quat> handPrev;  // what the entries of those bones held at the capture before (the measure)
+    bool handPrevHas = false;
+    // The measure of them at a capture (said by the recorder at the end of a recording): looks; bones without a channel and what their channel is;
+    // other than the model rests in the skeleton's entry, and moved since the key before; taken from the skeleton (the test "hands"); evaluations of
+    // the same skeleton after the capture that had a channel for them
+    uint32_t handLooks = 0, handBones = 0, handNone = 0, handShared = 0, handMarker = 0, handOther = 0, handMoved = 0, handTaken = 0, handLater = 0, handLaterBones = 0;
+    float handOtherMax = 0.f, handMovedMax = 0.f;
     bool dressed = false;  // the body wears what the recording's did (look.cpp), or is the one recorded: then its garments go by size
     bool dressTold = false; // the log told the map made for it once dressed
     Layout told;  // the layout its groups were last logged against
@@ -104,6 +113,95 @@ static bool isDefault(const float* c) {
 }
 
 static const float* boneRecord(uintptr_t st, uint32_t bone);
+static float turnOf(const Quat& a, const Quat& b);
+// ---- the bones of the hands at the capture -------------------------------------------------------------------------------
+// In a skeleton of few bones (90 to 145: most of the street) the hand has one bone of the fingers and its helpers, and the frame the pose
+// routine is given has no channel for them: none was ever captured, and a stand-in's hand is as the model rests ("the palms are not
+// animated, like a doll's", the user, 2026-12-24). In a body of 560 bones every finger has its channel. Whether the engine poses those
+// bones after the routine, so that the skeleton's entries hold more than the frame, is measured at every capture of a recording, and with
+// the test "hands" they are taken from there: the bones of the hands, from the hand's bone to the neck's, as many on the right; the
+// entry's turn as it stands when the routine is called (what the frame before left), a frame late.
+static void handRanges(Slot& sl, const uint32_t* h, uint32_t n) {
+    sl.handL[0] = sl.handL[1] = sl.handR[0] = sl.handR[1] = -1;
+    int lh = -1, rh = -1, nk = -1;
+    if (!h) return;
+    for (uint32_t b = 0; b < n; b++) {
+        if (h[b] == 0xA49BBD43u) lh = (int)b;                     // SKEL_L_Hand
+        else if (h[b] == 0xB35ABA83u) rh = (int)b;                // SKEL_R_Hand
+        else if (h[b] == 0x5F057D66u && nk < 0) nk = (int)b;      // SKEL_Neck1
+    }
+    if (lh < 0 || rh < 0) return;
+    int span = 12;  // a hand's bones as the smallest skeletons have them: the hand, IK, PH, a finger and its helpers
+    if (nk > lh && nk < rh && nk - lh <= 128) span = nk - lh;  // from the hand to the neck: the fingers and what belongs to them
+    if (lh + span <= (int)n) { sl.handL[0] = lh; sl.handL[1] = lh + span; }
+    if (rh + span <= (int)n) { sl.handR[0] = rh; sl.handR[1] = rh + span; }
+}
+static bool inHand(const Slot& sl, uint32_t b) {
+    return (sl.handL[0] >= 0 && b >= (uint32_t)sl.handL[0] && b < (uint32_t)sl.handL[1]) || (sl.handR[0] >= 0 && b >= (uint32_t)sl.handR[0] && b < (uint32_t)sl.handR[1]);
+}
+static bool handQuat(const float* e, Quat& q) {  // the turn of an entry, looked at for being one
+    for (int k = 0; k < 4; k++) if (!std::isfinite(e[k])) return false;
+    float n2 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2] + e[3] * e[3];
+    if (!(n2 > 0.25f && n2 < 4.f)) return false;
+    q = normalize(Quat{e[0], e[1], e[2], e[3]});
+    return std::isfinite(q.w);
+}
+// The measure, and with the test "hands" the taking: every capture of a recording
+static void handLook(Slot& sl, uintptr_t st, const Skel& s, const uint16_t* rec, const Uses& u, Frame& f) {
+    if (sl.handL[0] < 0 && sl.handR[0] < 0) return;
+    if (!g_cfg.hands && !g_cfg.diagnostics) return;
+    uintptr_t arr = game::rd<uintptr_t>(st);
+    if (!arr) return;
+    if (sl.handPrev.size() != s.bones) { sl.handPrev.assign(s.bones, Quat{}); sl.handPrevHas = false; }
+    sl.handLooks++;
+    for (int side = 0; side < 2; side++) {
+        int32_t from = side ? sl.handR[0] : sl.handL[0], to = side ? sl.handR[1] : sl.handL[1];
+        for (int32_t i = std::max(0, from); i < to && i < (int32_t)s.bones && i < (int32_t)f.bones.size(); i++) {
+            Bone& o = f.bones[i];
+            if (o.qs == kValue || s.slots[i] < 0) continue;  // a channel of its own in this frame, or not posed
+            sl.handBones++;
+            uint16_t qc = rec[i * 6 + 1];
+            if (qc & 0x8000) sl.handNone++;
+            else if (u.shared(qc)) sl.handShared++;
+            else sl.handMarker++;
+            Quat q, rq;
+            float e[4], rest[4];
+            if (!game::safeRead((const void*)(arr + (uintptr_t)(uint16_t)s.slots[i] * 0x30), e, 16) || !handQuat(e, q)) continue;
+            const float* r = boneRecord(st, i);
+            if (r && game::safeRead((const void*)r, rest, 16) && handQuat(rest, rq)) {
+                float turn = turnOf(q, rq);
+                if (turn > 5.f) { sl.handOther++; if (turn > sl.handOtherMax) sl.handOtherMax = turn; }
+            }
+            if (sl.handPrevHas) {
+                float moved = turnOf(q, sl.handPrev[i]);
+                if (moved > 3.f) { sl.handMoved++; if (moved > sl.handMovedMax) sl.handMovedMax = moved; }
+            }
+            sl.handPrev[i] = q;
+            if (g_cfg.hands) { o.q = q; o.qs = kValue; sl.handTaken++; }
+        }
+    }
+    sl.handPrevHas = true;
+}
+// With the test "hands": the bones of the hands the capture had no channel for, from another evaluation of the same skeleton in that
+// frame which has them (the job of the expressions among them): the frame's own values, not a frame late
+static uint32_t handFill(Slot& sl, const Skel& s, const uint16_t* rec, Uses& u, uint8_t* frame) {
+    uint32_t n = 0;
+    Frame& f = sl.frame;
+    const float* fr = (const float*)frame;
+    for (int side = 0; side < 2; side++) {
+        int32_t from = side ? sl.handR[0] : sl.handL[0], to = side ? sl.handR[1] : sl.handL[1];
+        for (int32_t i = std::max(0, from); i < to && i < (int32_t)s.bones && i < (int32_t)f.bones.size(); i++) {
+            Bone& o = f.bones[i];
+            uint16_t qc = rec[i * 6 + 1];
+            if (o.qs == kValue || s.slots[i] < 0 || (qc & 0x8000) || u.shared(qc)) continue;
+            const float* c = fr + qc;
+            Quat q;
+            if (isDefault(c) || !handQuat(c, q)) continue;
+            o.q = q; o.qs = kValue; n++;
+        }
+    }
+    return n;
+}
 static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec, Uses& u) {
     Skel s;
     if (!skel(st, s)) return;
@@ -124,6 +222,7 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
             const float* r = boneRecord(st, b);
             if (r) game::safeRead((const void*)((uintptr_t)r + 0x1C), &sl.hashOf[b], 4);
         }
+        handRanges(sl, sl.hashOf.data(), s.bones);
     }
     f.layout.hashes = sl.hashOf;
     f.bones.assign(s.bones, Bone{});
@@ -143,6 +242,7 @@ static void capture(Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec,
             else if (std::isfinite(c[0]) && std::isfinite(c[1]) && std::isfinite(c[2])) { o.p = {c[0], c[1], c[2]}; o.ps = kValue; }
         }
     }
+    handLook(sl, st, s, rec, u, f);
 }
 
 // Which group of the recording each group of a skeleton is. The body's own (the first) by index as far as both reach.
@@ -236,6 +336,7 @@ static bool mapSkeleton(Slot& s, const Layout& L) {
                     if (records) game::safeRead((const void*)(records + (uintptr_t)i * 0x50 + 0x1C), &s.names[at], 4);
             }
         }
+        handRanges(s, s.names.data(), k.bones);
         mapGroups(k.groups, s.pg, s.pid, L, s.to, s.dressed, s.names.data());
         s.groups = k.groups;
         s.arr.store(game::rd<uintptr_t>(st), std::memory_order_relaxed);
@@ -288,6 +389,11 @@ static void restOf(uintptr_t st, uint32_t bone, float* q, float* p) {
 // `unset`: what a channel takes where the recording has nothing for its bone: 0 the "unset" marker, by which the pose routine
 // poses the bone as the model rests; 1 the bone's rest pose; 2 what the engine has put there (what a simulation drives). A bone
 // of a garment the recording has no counterpart for takes the rest pose in every write but the routine's
+// With the test "hands": a bone of the hands whose channel the frame has none for, or shares with other bones, takes the recorded turn
+// after the pose routine, in the skeleton's own entries; the engine's own rebuilding of the object transforms makes the body of them
+struct Post { uint32_t n = 0; uint32_t bone[96]; Quat q[96]; };
+static thread_local Post t_post;
+std::atomic<uint32_t> g_posted{0};
 static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* rec, Uses& u, int unset = 0) {
     Skel s;
     if (!skel(st, s) || s.groups >= kMostGroups || sl.frame.layout.groups.size() >= kMostGroups) return;
@@ -326,6 +432,7 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
             if (s.slots[bi] == -1) continue;
             const Bone& o = f.bones[src + i];
             uint16_t pc = rec[bi * 6], qc = rec[bi * 6 + 1];
+            if (g == 0 && g_cfg.hands && o.qs == kValue && (qc & 0x8000 || u.shared(qc)) && t_post.n < 96 && inHand(sl, bi)) { t_post.bone[t_post.n] = bi; t_post.q[t_post.n] = o.q; t_post.n++; }
             if (o.qs && !(qc & 0x8000) && !u.shared(qc)) {
                 if (g_cfg.mark && g >= 1) {  // the dev command "mark": every bone of every garment turned the same way, to see what follows them
                     const float turned[4] = {0.f, 0.f, 0.966f, 0.259f};
@@ -1018,6 +1125,7 @@ static uintptr_t hkCopyJob(uintptr_t job) {
 // of 2026-12-23 (the camera turning) it gave 40 pose jobs of other skeletons to three bodies, with their tables and their records,
 // and the copies of those bodies were written by a table of another frame: stretched polygons, and a write past a smaller frame.
 static uintptr_t hkPoseJob(uintptr_t job) {
+    t_post.n = 0;  // a write never waits past the job it was made in
     if (!g_top.load(std::memory_order_relaxed)) return g_origPoseJob(job);
     __try {
         uintptr_t frame = *(uintptr_t*)(job + 0x28), st = *(uintptr_t*)(job + 0x30), perf = *(uintptr_t*)(job + 0x40);
@@ -1120,6 +1228,18 @@ static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, b
         AcquireSRWLockExclusive(&s->lock);
         if (s->want) { s->frameAddr.store((uintptr_t)frame, std::memory_order_relaxed); capture(*s, st, frame, rec, *uses); s->want = false; s->done = true; captured++; }
         ReleaseSRWLockExclusive(&s->lock);
+    } else if (!replayOnly && !kindred && (g_cfg.hands || g_cfg.diagnostics) && s->done.load(std::memory_order_acquire) && (uintptr_t)frame != s->frameAddr.load(std::memory_order_relaxed)) {
+        // Another evaluation of the same skeleton after the capture of this frame (before the recorder takes it): its frame may hold
+        // channels for the bones of the hands the first had none (pose.cpp, the measure and the test "hands")
+        Skel s2;
+        if (skel(st, s2)) {
+            AcquireSRWLockExclusive(&s->lock);
+            if (!s->replay.load(std::memory_order_relaxed) && !s->want.load(std::memory_order_relaxed) && s->done.load(std::memory_order_relaxed) && (uintptr_t)frame != s->frameAddr.load(std::memory_order_relaxed)) {
+                s->handLater++;
+                if (g_cfg.hands) s->handLaterBones += handFill(*s, s2, rec, *uses, frame);
+            }
+            ReleaseSRWLockExclusive(&s->lock);
+        }
     }
 }
 static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred, int unset, bool replayOnly) {
@@ -1249,7 +1369,8 @@ static bool siteOk2() {
 static JobFn g_origJob2;
 static std::atomic<uint32_t> job2ed{0};
 static uintptr_t hkPoseJob2(uintptr_t job) {
-    if (g_top.load(std::memory_order_relaxed)) {
+    t_post.n = 0;
+    if (!g_top.load(std::memory_order_relaxed)) {
         __try {
             uintptr_t st = *(uintptr_t*)(job + 0x30), frame = *(uintptr_t*)(job + 0x28);
             const uint16_t* rec = (const uint16_t*)*(uintptr_t*)(job + 0x38);
@@ -1271,8 +1392,34 @@ static uintptr_t hkPoseJob2(uintptr_t job) {
     }
     return g_origJob2(job);
 }
+// After the pose routine: the bones of the hands the write could not reach by a channel (the test "hands"), and the engine's own
+// rebuilding of the object transforms out of all the local ones, as 0x4DA4D50 does after a pose. On the job's thread, while the job
+// holds the skeleton.
+static void postHands(uintptr_t st) {
+    Post p = t_post;
+    t_post.n = 0;
+    static int ready = -1;
+    if (ready < 0) ready = game::siteOk(S_POSE_OBJECTS) ? 1 : 0;
+    if (!ready) return;
+    __try {
+        Skel s;
+        if (!skel(st, s)) return;
+        uintptr_t arr = game::rd<uintptr_t>(st);
+        if (!arr) return;
+        uint32_t wrote = 0;
+        for (uint32_t k = 0; k < p.n; k++) {
+            uint32_t b = p.bone[k];
+            if (b >= s.bones || s.slots[b] < 0) continue;
+            memcpy((void*)(arr + (uintptr_t)(uint16_t)s.slots[b] * 0x30), &p.q[k], 16);
+            wrote++;
+        }
+        if (wrote) game::fn<void (*)(uintptr_t)>(S_POSE_OBJECTS.rva)(st);
+        g_posted.fetch_add(wrote, std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
 static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
     calls.fetch_add(1, std::memory_order_relaxed);
+    t_post.n = 0;
     t_poseCaller = jerkUntil.load(std::memory_order_relaxed) > 0 ? (uint32_t)((uintptr_t)_ReturnAddress() - (uintptr_t)game::base) : 0;
     if (g_top.load(std::memory_order_relaxed)) {
         Slot* s = find(st);
@@ -1313,6 +1460,7 @@ static void hkEvalPose(uintptr_t st, uint8_t* frame, const uint16_t* rec) {
             }
     }
     g_orig(st, frame, rec);
+    if (t_post.n) postHands(st);
 }
 
 bool install() {
@@ -1351,6 +1499,17 @@ int animDetail(int slot) {
     if (slot < 0 || slot >= kSlots || !g_slots[slot].owner.load(std::memory_order_relaxed)) return -1;
     return g_slots[slot].animLod.load(std::memory_order_relaxed);
 }
+HandStat handStat(int slot) {
+    HandStat h;
+    if (slot < 0 || slot >= kSlots) return h;
+    Slot& s = g_slots[slot];
+    AcquireSRWLockShared(&s.lock);
+    h.looks = s.handLooks; h.bones = s.handBones; h.none = s.handNone; h.shared = s.handShared; h.marker = s.handMarker;
+    h.other = s.handOther; h.otherMax = s.handOtherMax; h.moved = s.handMoved; h.movedMax = s.handMovedMax; h.taken = s.handTaken;
+    h.later = s.handLater; h.laterBones = s.handLaterBones;
+    ReleaseSRWLockShared(&s.lock);
+    return h;
+}
 
 int acquire() {
     for (int i = 0; i < kSlots; i++)
@@ -1365,6 +1524,11 @@ int acquire() {
             s.fromBuffer = s.passFill = 0;
             s.ringN = 0;
             s.jobBytes = 0;
+            s.handLooks = s.handBones = s.handNone = s.handShared = s.handMarker = s.handOther = s.handMoved = s.handTaken = s.handLater = s.handLaterBones = 0;
+            s.handOtherMax = s.handMovedMax = 0.f;
+            s.handL[0] = s.handL[1] = s.handR[0] = s.handR[1] = -1;
+            s.handPrev.clear();
+            s.handPrevHas = false;
             s.told = {};
             if (i >= g_top) g_top = i + 1;
             return i;
@@ -1520,6 +1684,16 @@ void Track::add(float t, const Frame& f) {
         o += 12;
     }
     data.resize(o - data.data());
+}
+void Track::erase(size_t k) {
+    if (k >= times.size()) return;
+    size_t a = offsets[k], b = k + 1 < offsets.size() ? offsets[k + 1] : data.size();
+    if (b < a || b > data.size()) return;
+    data.erase(data.begin() + (std::ptrdiff_t)a, data.begin() + (std::ptrdiff_t)b);
+    times.erase(times.begin() + (std::ptrdiff_t)k);
+    seg.erase(seg.begin() + (std::ptrdiff_t)k);
+    offsets.erase(offsets.begin() + (std::ptrdiff_t)k);
+    for (size_t i = k; i < offsets.size(); i++) offsets[i] -= b - a;
 }
 
 size_t Track::bytes() const {

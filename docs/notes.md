@@ -1178,3 +1178,51 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   takes it at once, which is the end of the entering "in one frame". The jerks of a body seated by the game in a car that stands are
   not explained by the log; `jsync <seconds> <track>` takes a seated body by its track now, and its tick line says where the
   recording has the body, where it is, and whether it is seated and in a vehicle.
+
+- **Seen in game by the user (2026-12-24, build 79; clips of 04:16, a fight by a food truck, and 05:01):** the arms of stand-ins move;
+  what does not is the **palms: fingers and wrists do not bend, "like a doll's"**; one of the two fighters had his fists clenched.
+  Clothes: "the very clothes the NPCs wore were recorded, and after a restart neither they nor the NPCs change" (by the log of 05:01
+  every stand-in of the session is dressed as recorded, and every garment paired by its bones' names). A hand sticks out of the
+  ground for a frame as a man is knocked down; the man in grey "flew up for a split second" (sitting, on all fours, sitting).
+- **The hands, by the names in a clip of version 11 (`hands80.py`, `clipread.py` in the Temp folder).** Bone names are RDR2's:
+  `SKEL_L_Hand` A49BBD43, `SKEL_R_Hand` B35ABA83, `SKEL_L_Finger00`..`43` (three or four segments a finger), `IK_*_Hand`
+  (B14F571A / 04666F78), `PH_*_Hand` (3331F5D7 / 81D2D8BE), `MH_*_Wrist` (4298FC21 / 3D614003), `SKEL_Neck1` 5F057D66.
+  - A small body (90 to 145 bones: most of the street) has **one bone of the fingers a hand** (`SKEL_L_Finger00` at 51 of 98) and its
+    helpers (L: hand 45, ? 46, IK 47, ? 48–49, PH 50, Finger00 51, ? 52–56, Neck1 57; R the same from 66), and **the frame has no
+    channel for them in any key**: in every small track "finger bones N, ever a turn 0". Their IK/PH bones have a channel in some keys.
+  - A big body (560 bones: the player and the models E6903E92ED64AC62, 1F17FBDC7D53DFC8, 59D92C7037B22B6B, 30847711CF65FEC7,
+    A408011B02B9EB48, ...) has every finger (`SKEL_L_Hand` 119, fingers 120–154 with two unnamed bones after each three, `IK_L_Hand`
+    155, `PH_L_Hand` 163, `MH_L_Wrist` 181, `SKEL_Neck1` 216; R from 327, +208) and a channel for each in every key: the player's
+    fingers turn 10 to 69 degrees over a clip, the fighters' 2 to 77.
+  - So the stand-in of a small body gets its fingers as the model rests, and a big body's stand-in gets the recorded ones (the fists).
+- **What the pose routine does (`physics_144da5740.c`):** per bone with an entry in the table it fetches the local turn, place and
+  scale (`4DA5A80`: from the frame's channels, the bone's record where a lane is "unset") and writes both the local entry and the
+  object one (parent's object * the local), parents first. `4DA4DB0(skeleton)` rebuilds every object entry out of the local ones
+  (`4DA4E20` a bone: the entry's local, the parent by the table's second half), and is what `4DA4D50` calls after the pose routine:
+  it is safe to call right after the routine, on the job's thread (its bytes: `56 57 48 83 EC 28 8B 81 D4 01 00 00 85 C0 7E 4A`;
+  `S_POSE_OBJECTS`). 18 callers, among them the LOD setter `6F6AD0`.
+- **The hole of the capture, once more (the clip of 04:16, person 5, the green sleeve; `fight80.py`, `flick80.py`).** Two keys, one
+  frame each: 21.234 s, the ragdoll's first frame — the origin goes from 29.596 to 28.807 while the pose key still has the standing
+  animation's root (-0.72 under the origin): the root in the world at 28.08 against 28.94 before and 28.81 after, the body 0.72 m
+  under the ground; the rule of 77 to 79 wanted the root to stand still within a centimetre and it moved seven (the man bent as the
+  blow landed). 21.934 s, in the ragdoll: one key holds the standing pose's root (-0.86) under the origin that stayed on the ground:
+  27.89 against 28.73 on both sides. (Person 8 of that clip, ragdoll 17.80 to 18.87, is whole: its origin goes down gradually and the
+  ragdoll's pose moves in every key; at the end origin and root change in one key.)
+- **The rule of build 80 (`pose::holeKey`):** a key whose root in the world (the origin's place with the root bone's place turned by
+  the origin's turn) is 0.3 m or more lower than in both the keys next to it. Where the origin jumped at that key the place is held
+  where the body was; where it did not the pose key is the intruder and is taken out (`Track::erase`). `rebase_sim3.py` over the
+  eight clips (about 380 people): seven keys and nothing else — 00.22 person 8 (37.506), 02.45 person 33 (29.805), 02.46 person 127
+  (54.942), 02.51 person 3 (28.134), 04.16 person 5 (21.234 held, 21.934 dropped), 05.01 person 41 (28.488). At the capture it is
+  seen a key late (when the key after it is there); at the load (`repairRebase`) it runs before the rule of 78, which stays for the
+  gaps builds 75 and 76 left. The self test holds a clip with one hole of each kind.
+- **People on a hoist sink (the clip of 04:16: persons 18, 30–32, 44, 50, one model 50781DF9655BC276, 124 bones; z from 32 to 54 m
+  in pauses and rises).** The catcher: "the entity 0.5 to 2.2 m from where the mod put it the tick before (+0.00 +0.00 -N)", N
+  growing while the clip stands on pause (-0.16, -0.97, -1.33, -1.48, -1.55): the engine lowers them every tick and the mod puts
+  them back. Not explained.
+- **Build 80:** the rule of the root at the capture and at the load; the measure of the bones of the hands at every capture of a
+  recording (`handLook` in pose.cpp: the bones from `SKEL_x_Hand` to `SKEL_Neck1`, as many on the right; the entry's turn against
+  the bone record's rest and against the capture before; the channel none / shared / the marker; said for each person and in all at
+  the end of a recording); the test `hands 1` (off): those bones taken from the skeleton's entry as it stands when the routine is
+  called (a frame late) or from a later evaluation of the same skeleton in that frame (`handFill`), and on playback written into the
+  entries after the pose routine where no channel reaches them (`postHands`, then the engine's `4DA4DB0`); `jsync` writes its tick
+  line for a body seated by the game too. Nothing of build 80 seen in game yet.

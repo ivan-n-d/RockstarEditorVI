@@ -9,7 +9,7 @@
 namespace rec {
 using namespace game;
 struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false;
-    pose::Bone rootAt;  /* the root in the pose captured the time before */ bool rootHas = false, saidAfter = false; int rebased = 0;  /* how many place keys were left out: a ragdoll's first frame */
+    float rootZ[2] = {}, rootT[2] = {};  /* the root's height in the world in the two frames captured before, and their times */ int rootHas = 0;  /* how many of them there are */ bool saidAfter = false; int holes = 0, holeSaid = 0;  /* holes of the capture mended: a key's pose that did not go with its place */
      int bare = 0; lod::View lod; pose::Frame last; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain
 struct PedStat {  // what became of a person's poses (the log)
     uint32_t asked = 0, got = 0, askedInView = 0, gotInView = 0, noSkeleton = 0;
@@ -20,6 +20,7 @@ static std::vector<PedStat> g_stat;
 static int g_outfits, g_noOutfit;  // what people wore: kept by the game, or not
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
+static int g_holesHeld = 0, g_holesDropped = 0;  /* the holes of the capture mended as they came: place keys held, pose keys left out */
 static int g_afterLooked = 0, g_afterBodies = 0, g_afterBones = 0;  /* what the capture does not hold: people looked at, those with other bones after the passes, their bones by the first look */
 // loose things that move while the recording runs (objectsTick)
 struct ObjLive { int track; uintptr_t ptr; uint32_t slot; double seen; };
@@ -75,6 +76,7 @@ static void begin() {
     g_objByCar = g_objByMe = 0;
     g_noBone.clear();
     g_outfits = g_noOutfit = 0;
+    g_holesHeld = g_holesDropped = 0;
     g_cuts.clear();
     g_t = 0;
     g_living.clear();
@@ -254,9 +256,24 @@ static int trackOf(uint32_t id) {  // the track of the entity the engine knows b
     return -1;
 }
 
+// The place key nearest in time to a moment (the pose keys and the place keys are not always one to one)
+static size_t nearestPlace(const Track& t, float tt) {
+    size_t best = t.x.size();
+    float d = 1e9f;
+    for (size_t j = t.x.size(); j-- > 0 && t.x[j].t >= tt - 0.15f;) {
+        float e = std::abs(t.x[j].t - tt);
+        if (e <= d) { d = e; best = j; }
+    }
+    return best;
+}
 static void finish(bool save) {
     fx::record(false);
     ptx::record(false);
+    std::vector<pose::HandStat> hands(g_clip ? g_clip->tracks.size() : 0);  // what was seen of the bones of the hands (pose.cpp), by person, before the slots go
+    int handPeople = 0, handMoving = 0;
+    for (const auto& l : g_live)
+        if (l.pool == Pool::Ped && l.track >= 0 && l.track < (int)hands.size()) hands[l.track] = pose::handStat(l.pose);
+    for (const auto& h : hands) { handPeople += h.bones > 0; handMoving += h.moved > 0 || h.other > 0; }
     while (!g_live.empty()) drop(g_live.size() - 1);
     auto c = g_clip;
     g_clip = nullptr;
@@ -271,7 +288,13 @@ static void finish(bool save) {
             logf("person %zu%s %016llX, %.1f to %.1f s: %zu poses, %u taken of %u asked for (in view %u of %u, out of view %u of %u), another layout %u, no skeleton %u, longest pause %.0f ms, in view %.0f%% of the time",
                  i, t.player ? " (the player)" : "", (unsigned long long)t.model, t.first(), t.last(), t.pose.times.size(), s.got, s.asked, s.gotInView, s.askedInView, s.got - s.gotInView,
                  s.asked - s.askedInView, t.pose.misses, s.noSkeleton, s.longest * 1e3, s.ticks > 0 ? 100 * s.inView / s.ticks : 0.0);
+            if (i < hands.size() && hands[i].bones)  // the bones of its hands the frame had no channel for (pose.cpp)
+                logf("person %zu: the bones of its hands the frame had no channel for: %u a key (the channel: none %u, shared with other bones %u, the marker %u); in the skeleton other than the model rests %u (up to %.0f°), moved since the key before %u (up to %.0f° a key)%s%s",
+                     i, hands[i].bones / std::max(1u, hands[i].looks), hands[i].none, hands[i].shared, hands[i].marker, hands[i].other, (double)hands[i].otherMax, hands[i].moved, (double)hands[i].movedMax,
+                     hands[i].taken ? "; taken from the skeleton (the test hands)" : "", hands[i].later ? "; other evaluations of its skeleton after a capture" : "");
         }
+    if (g_cfg.diagnostics && handPeople) logf("hands: %d people with bones of the hands the frame has no channel for, of them %d with such a bone moving in the skeleton or posed other than the model rests%s", handPeople, handMoving, g_cfg.hands ? " (the test hands was on)" : "");
+    if (g_cfg.diagnostics && (g_holesHeld || g_holesDropped)) logf("the holes of the capture mended as they came: %d place keys held where the body was, %d pose keys left out (a pose that did not go with its place)", g_holesHeld, g_holesDropped);
     // Bodies of which nothing could be posed (an animal that showed a skeleton late, or not for long): not in the file. Their
     // stand-ins would be statues (2026-12-23)
     // Tracks with less than two places go too. Both lots go at once, and the tracks the others name (the vehicle a person sat in,
@@ -543,27 +566,42 @@ void tick() {
             if (pose::takeCapture(l.pose, g_frame)) {
                 if (l.pool == Pool::Ped) holdGarments(l, g_frame);
                 t.pose.add(g_t, g_frame);
-                // The first frame of a ragdoll: the engine puts the origin of the body on the ground after the pose of that frame was
-                // made, so the place is the new one and the pose the old (the body went under the ground for a frame in game,
-                // 2026-12-24). Where the origin jumps up or down by a third of a metre in a frame while the root of the pose stands
-                // still, the place is held where it was for that frame: it goes on over the next one, with the pose. (Left out in builds 75 and
-                // 76, the place went on over two frames and the body stood half-way down for a frame.) A person in a vehicle is not
-                // looked at: one in a fast-climbing one has its origin jump a frame at a time with a pose that stands still.
-                if (l.pool == Pool::Ped && t.x.size() >= 2 && !g_frame.bones.empty() && g_frame.bones[0].ps == pose::kValue && (t.states.empty() || t.states.back().state != kInVehicle)) {
-                    const XKey& now = t.x.back();
-                    const XKey& was = t.x[t.x.size() - 2];
-                    float dz = now.p.z - was.p.z, way = length(now.p - was.p);
-                    bool wasStill = true;  // and it did not go up or down in the fifth of a second before: a body thrown or climbing has its origin jump a frame at a time
-                    for (size_t j = t.x.size() - 2; j-- > 0 && t.x[j].t >= now.t - 0.2f;)
-                        if (std::abs(t.x[j].p.z - was.p.z) > 0.10f) { wasStill = false; break; }
-                    if (wasStill && std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way && l.rootHas && l.rootAt.ps == pose::kValue && length(g_frame.bones[0].p - l.rootAt.p) < 0.01f) {
-                        t.x.back().p = was.p;
-                        t.x.back().q = was.q;
-                        if (!l.rebased++) logf("person %d: its origin jumped %+.2f m in a frame while its pose stood still (a ragdoll's first frame): held where it was for that frame", l.track, (double)dz);
+                // A hole of the capture (the user, 2026-12-24: "a hand sticks out of the ground" for a frame as a man is knocked
+                // down). The engine changes the origin of a body a frame before the pose follows when a ragdoll begins (the origin
+                // goes on the ground), and once in a ragdoll the frame held the animation's pose for one key while the origin stayed
+                // on the ground: in both the pose of a key does not go with the place of it, and the body is under the ground for that
+                // key. Known by the root of the pose: the origin's place with the root bone's place in it is 0.3 m or more lower than
+                // in both the keys next to it (in seven clips, 341 people: six keys, and nothing else). Where the origin jumped at that
+                // key the place is held where the body was (builds 77 to 79 did so where the root stood still within a centimetre: a
+                // body bending as the blow landed moved three to seven centimetres, and was let be); where it did not, the pose key is
+                // the intruder and is taken out. Seen a key late: the key after it must be there. A person in a vehicle is not looked
+                // at: one in a fast-climbing one has its origin jump a frame at a time.
+                if (l.pool == Pool::Ped && !g_frame.bones.empty() && g_frame.bones[0].ps == pose::kValue && (t.states.empty() || t.states.back().state != kInVehicle)) {
+                    float r = t.x.back().p.z + rotate(t.x.back().q, g_frame.bones[0].p).z;
+                    if (l.rootHas >= 2 && pose::holeKey(l.rootZ[0], l.rootZ[1], r)) {
+                        float depth = std::min(l.rootZ[0], r) - l.rootZ[1];
+                        size_t j1 = nearestPlace(t, l.rootT[1]), j0 = nearestPlace(t, l.rootT[0]);
+                        if (j1 < t.x.size() && j0 < t.x.size() && j1 != j0) {
+                            if (std::abs(t.x[j1].p.z - t.x[j0].p.z) >= 0.3f) {
+                                t.x[j1].p = t.x[j0].p;
+                                t.x[j1].q = t.x[j0].q;
+                                l.holes++;
+                                g_holesHeld++;
+                                if (!l.holeSaid++) logf("person %d at %.2f s: for one key the root of its pose stood %.2f m lower than in both the keys next to it, and its origin had jumped there: the place held where the body was", l.track, (double)l.rootT[1], (double)depth);
+                            } else if (t.pose.times.size() >= 3 && std::abs(t.pose.times[t.pose.times.size() - 2] - l.rootT[1]) < 0.002f) {
+                                t.pose.erase(t.pose.times.size() - 2);
+                                l.holes++;
+                                g_holesDropped++;
+                                if (!l.holeSaid++) logf("person %d at %.2f s: for one key the frame held a pose %.2f m lower than in both the keys next to it while its origin stood still: that pose key left out", l.track, (double)l.rootT[1], (double)depth);
+                            }
+                        }
                     }
-                }
-                l.rootHas = true;
-                l.rootAt = g_frame.bones[0];
+                    l.rootZ[0] = l.rootZ[1];
+                    l.rootZ[1] = r;
+                    l.rootT[0] = l.rootT[1];
+                    l.rootT[1] = g_t;
+                    l.rootHas = std::min(l.rootHas + 1, 2);
+                } else l.rootHas = 0;
                 s.got++;
                 s.gotInView += seen;
                 if (s.lastPose >= 0) s.longest = std::max(s.longest, g_t - s.lastPose);

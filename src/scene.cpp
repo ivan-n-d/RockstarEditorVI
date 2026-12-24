@@ -1415,6 +1415,14 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         if (a.pool == Pool::Ped && g_cfg.actorInert && (g_tick + (size_t)a.track) % 6 == 0) inert(a);
         if (a.pool == Pool::Ped && g_cfg.actorNoIdle && (g_tick + (size_t)a.track) % 30 == 0) noIdleOf(handleOf(a.ptr));
         if (a.pool == Pool::Ped) collideLook(a, tr.player, t, p, cam.pos);  // collide: while the dev command has it on
+        if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync: where the recording has it, where the body is, and its state; a body seated by the game too (its line went on only while it was on foot until build 79)
+            V3 is;
+            Quat iq;
+            transformOf(a.ptr, is, iq);
+            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s",
+                 nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z, (double)is.x, (double)is.y, (double)is.z, a.seated ? 1 : 0, pose::animDetail(a.pose),
+                 a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "");
+        }
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
             // The place of the body is looked at half a second after the game took it into the seat (before that it still reads
@@ -1464,14 +1472,6 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             pose::setReplay(a.pose, layout, g_bones, t);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
-        if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync: where the recording has it, where the body is, and its state
-            V3 is;
-            Quat iq;
-            transformOf(a.ptr, is, iq);
-            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s",
-                 nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z, (double)is.x, (double)is.y, (double)is.z, a.seated ? 1 : 0, pose::animDetail(a.pose),
-                 a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "");
-        }
         posed += nowSec() - t1;
     }
     if (!near_.empty()) {  // the animation of the eight nearest asked of the engine this tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it:

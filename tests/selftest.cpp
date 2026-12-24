@@ -60,6 +60,29 @@ int main() {
         }
     };
     same(t.pose);
+    {   // a key taken out (a pose that did not go with its place: the recorder takes it out, and the load of a clip): the others are as they were
+        pose::Track e = t.pose;
+        size_t was = e.data.size();
+        e.erase(30);
+        CHECK(e.times.size() == 59 && e.seg.size() == 59 && e.offsets.size() == 59 && e.data.size() < was && e.times[30] == t.pose.times[31] && e.offsets[30] == t.pose.offsets[30]);
+        std::vector<pose::Bone> o, a;
+        for (int i = 0; i < 60; i++) {
+            if (i == 30) continue;
+            CHECK(e.sample(i / 30.f, o) && t.pose.sample(i / 30.f, a));
+            for (int k = 0; k < 137; k++) {
+                CHECK(o[k].qs == a[k].qs && o[k].ps == a[k].ps);
+                if (o[k].qs == pose::kValue) CHECK(angle(o[k].q, a[k].q) < 4e-3f);
+                if (o[k].ps == pose::kValue) CHECK(near3(o[k].p, a[k].p, 4e-4f));
+            }
+        }
+        e.erase(0);
+        e.erase(e.times.size() - 1);
+        CHECK(e.times.size() == 57 && e.times.front() == t.pose.times[1] && e.times.back() == t.pose.times[58] && e.offsets[0] == 0);
+        // the holes of the capture: the root of a key lower than in both the keys next to it (the clip of 04:16, person 5: 21.234 s and 21.934 s)
+        CHECK(pose::holeKey(28.94f, 28.08f, 28.81f) && pose::holeKey(28.73f, 27.89f, 28.73f));
+        // not: the ragdoll's end where place and pose change together, a body lying, one going down, one coming up
+        CHECK(!pose::holeKey(29.15f, 29.10f, 29.10f) && !pose::holeKey(29.0f, 28.75f, 28.7f) && !pose::holeKey(28.0f, 27.9f, 28.3f) && !pose::holeKey(28.76f, 27.97f, 28.2f));
+    }
     printf("pose: %.0f bytes each of %d bones\n", t.pose.data.size() / 60.0, 137);
     // a body that changes its layout half way (a hat knocked off): both halves are kept, each in its own layout
     pose::Track two;
@@ -132,6 +155,36 @@ int main() {
                 CHECK(x[k].qs == y[k].qs && x[k].ps == y[k].ps);
                 if (x[k].qs == pose::kValue) CHECK(angle(x[k].q, y[k].q) < 4e-3f);
             }
+        }
+    }
+    {   // the holes of a capture mended at the load (clip.cpp): a key whose root is lower than in both the keys next to it
+        Clip h;
+        h.id = h.name = "selftest hole";
+        h.duration = 0.3f;
+        Track p;
+        p.player = true;
+        pose::Frame fr;
+        fr.layout.groups = {3};
+        fr.layout.bones = 3;
+        fr.bones.resize(3);
+        fr.bones[0].ps = pose::kValue;
+        fr.bones[0].qs = pose::kValue;
+        for (int i = 0; i < 10; i++) {
+            float root = 0.f;             // the root's place under the origin
+            if (i == 4) root = -0.72f;    // the first frame of a ragdoll: the place is the new one, the pose the old
+            if (i == 7) root = -0.86f;    // a ragdoll that holds the animation's pose for one key
+            p.x.push_back({i / 30.f, {float(i), 5, i < 4 ? 10.f : 9.2f}, quatFromEuler({})});
+            fr.bones[0].p = {0, 0, root};
+            p.pose.add(i / 30.f, fr);
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest hole");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].x.size() == 10 && l->tracks[0].pose.times.size() == 9);
+        if (l && l->tracks.size() == 1) {  // the place of the first held where the body was (10 m); the pose key of the second taken out (7 / 30 s)
+            CHECK(l->tracks[0].x[4].p.z == 10.f && l->tracks[0].x[5].p.z == 9.2f && l->tracks[0].pose.times[6] == 6 / 30.f && l->tracks[0].pose.times[7] == 8 / 30.f);
+            std::vector<pose::Bone> o;
+            CHECK(l->tracks[0].pose.sample(7 / 30.f, o) && o[0].ps == pose::kValue && near_(o[0].p.z, 0.f));
         }
     }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version

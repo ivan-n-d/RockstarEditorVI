@@ -314,8 +314,11 @@ static bool open(In& i, const std::filesystem::path& p) {
 // out instead: where the gap of two frames has the pose still the old one a frame on and new at its end, a held key is put in.
 // The rule of build 77 wanted the root to stand still within a centimetre, and so let a body that was moving be (the woman bent
 // forward as the running kick landed: her root moved three centimetres a key).
+// Build 80: the rule of the root. A key whose root (the origin's place with the root bone's place in it) is 0.3 m or more lower than in
+// both the keys next to it is a hole, whatever the root did before: where the origin jumped at that key the place is held where the body
+// was, where it did not the pose key is the intruder and is taken out (a ragdoll that held the animation's pose for one key).
 static void repairRebase(Clip& c) {
-    uint32_t held = 0, filled = 0;
+    uint32_t held = 0, filled = 0, dropped = 0;
     std::vector<pose::Bone> s;
     std::vector<float> gaps;
     for (auto& t : c.tracks) {
@@ -332,9 +335,28 @@ static void repairRebase(Clip& c) {
             out = s[0].p;
             return true;
         };
+        auto rootZ = [&](const XKey& key) {  // the root's height in the world at a place key; 1e9 where the pose track does not reach
+            V3 r;
+            if (!root(key.t, r) || key.t < t.pose.times.front() || key.t > t.pose.times.back() + 1e-3f) return 1e9f;
+            return key.p.z + rotate(key.q, r).z;
+        };
         for (size_t i = 2; i < t.x.size();) {
             const XKey k = t.x[i], p = t.x[i - 1], before = t.x[i - 2];
             float dz = k.p.z - p.p.z, way = length(k.p - p.p);
+            if (i + 1 < t.x.size() && k.t - p.t < 2.f * step && p.t - before.t < 2.f * step) {
+                float z0 = rootZ(before), z1 = rootZ(p), z2 = rootZ(k);
+                if (z0 < 1e8f && z1 < 1e8f && z2 < 1e8f && pose::holeKey(z0, z1, z2)) {
+                    if (std::abs(p.p.z - before.p.z) >= 0.3f) { t.x[i - 1].p = before.p; t.x[i - 1].q = before.q; held++; }
+                    else {
+                        size_t n = (size_t)(std::lower_bound(t.pose.times.begin(), t.pose.times.end(), p.t) - t.pose.times.begin());
+                        if (n >= t.pose.times.size()) n = t.pose.times.size() - 1;
+                        else if (n > 0 && p.t - t.pose.times[n - 1] <= t.pose.times[n] - p.t) n--;  // the nearer of the two keys about it
+                        if (t.pose.times.size() > 2 && std::abs(t.pose.times[n] - p.t) < 0.6f * step) { t.pose.erase(n); dropped++; }
+                    }
+                    i++;
+                    continue;
+                }
+            }
             if (!(std::abs(dz) > 0.3f && std::abs(dz) < 1.2f && std::abs(dz) >= 0.8f * way) || std::abs(p.p.z - before.p.z) >= 0.3f) { i++; continue; }
             float gap = k.t - p.t;
             V3 r0, r1, r2;
@@ -359,7 +381,7 @@ static void repairRebase(Clip& c) {
             i++;
         }
     }
-    if (held || filled) logf("the frames where the origin of a body was put on the ground or back up a frame before its pose followed, mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled", held, filled);
+    if (held || filled || dropped) logf("the frames where the origin of a body was put on the ground or back up a frame before its pose followed, mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled, %u pose keys left out (a pose that did not go with its place)", held, filled, dropped);
 }
 // A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
