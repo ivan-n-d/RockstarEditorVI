@@ -8,7 +8,7 @@
 
 namespace rec {
 using namespace game;
-struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false;
+struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false, wornAsked = false;
     float rootZ[2] = {}, rootT[2] = {};  /* the root's height in the world in the two frames captured before, and their times */ int rootHas = 0;  /* how many of them there are */ bool saidAfter = false; int holes = 0, holeSaid = 0;  /* holes of the capture mended: a key's pose that did not go with its place */
      int bare = 0; lod::View lod; pose::Frame last; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain
 struct PedStat {  // what became of a person's poses (the log)
@@ -18,6 +18,7 @@ struct PedStat {  // what became of a person's poses (the log)
 };
 static std::vector<PedStat> g_stat;
 static int g_outfits, g_noOutfit;  // what people wore: kept by the game, or not
+static int g_wornPeople, g_wornKeys, g_noKey;  // what people wore, piece by piece: people with keys, keys, pieces the game gave no key for
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
 static int g_holstered = 0;  /* looks at what a person holds that found the weapon in its holster: not put into a stand-in's hand */
@@ -77,6 +78,7 @@ static void begin() {
     g_objByCar = g_objByMe = 0;
     g_noBone.clear();
     g_outfits = g_noOutfit = 0;
+    g_wornPeople = g_wornKeys = g_noKey = 0;
     g_holesHeld = g_holesDropped = 0;
     g_holstered = 0;
     g_cuts.clear();
@@ -370,6 +372,7 @@ static void finish(bool save) {
         logf("people's doings: %zu tracks keep them, %zu end in a vehicle", std::count_if(c->tracks.begin(), c->tracks.end(), [](const Track& t) { return !t.states.empty(); }), seated);
     }
     if (g_cfg.outfits) logf("what they wore: the game kept it for %d people, gave none for %d", g_outfits, g_noOutfit);
+    logf("what they wore, piece by piece (keys, good in any session): %d people with keys, %d keys; %d pieces the game gave no key for", g_wornPeople, g_wornKeys, g_noKey);
     if (g_cfg.diagnostics && g_afterLooked) logf("what the capture does not hold: of %d people looked at, %d had bones in the skeleton after the passes other than in the frame captured (%d bones by the first look of each)", g_afterLooked, g_afterBodies, g_afterBones);
     notify("Saving clip...");
     g_saving++;
@@ -574,6 +577,11 @@ void tick() {
                 l.asked = true;
                 t.outfit = look::save(l.ptr);
                 if (t.outfit) g_outfits++; else g_noOutfit++;
+            }
+            if (!t.player && !l.wornAsked && l.away < g_cfg.radius) {  // what it wears, piece by piece: the key of each piece, good in any run of the game (look.cpp)
+                l.wornAsked = true;
+                int n = look::worn(l.ptr, t.worn);
+                if (n >= 0) { g_wornPeople += !t.worn.empty(); g_wornKeys += (int)t.worn.size(); g_noKey += n - (int)t.worn.size(); }
             }
             if (pose::takeCapture(l.pose, g_frame)) {
                 if (l.pool == Pool::Ped) holdGarments(l, g_frame);

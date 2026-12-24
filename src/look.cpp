@@ -95,6 +95,145 @@ bool step(Dress& d, Ent ped) {
 }
 int released() { return 0; }
 
+// ---- what a person wears, piece by piece (clips of version 12) -----------------------------------------------------------------
+// As ViceHook's pedWornKeys does it (MIT). The look object of a person by the id at +0x9C (ViceHook's "metaped") holds a count at
+// +0x160 and, from +0x168, blocks of three entries of 0x28 bytes: an entry's first qword is the piece's definition (+0x50 its item,
+// +0x54 its category), and at +8 a record. A piece's key is 12 bytes that start with the item and end in 0xFF: in the record's first
+// 0x20 bytes, or made by the game's key builder (the item, the body's gender, the record's pack) with byte 10 = 0x0F, as the game's
+// own equip asks. A key is good in any run of the game, where a collection's number is not. Every read under a guard.
+struct Slice { const uint32_t* categories; uint32_t count, reserved; };
+static bool sites() {
+    static int ready = -1;
+    if (ready < 0) ready = siteOk(S_METAPED) && siteOk(S_ITEM_KEY) ? 1 : 0;
+    return ready != 0;
+}
+static bool sites2() {
+    static int ready = -1;
+    if (ready < 0) ready = sites() && siteOk(S_METAPED_REMOVE) && siteOk(S_ASSET_RESIDENT) && siteOk(S_ASSET_REQUEST) && nativeHandler(N::OUTFIT_WEAR) ? 1 : 0;
+    return ready != 0;
+}
+static int readWorn(uintptr_t ped, std::vector<WornKey>& out) {  // the reading itself: called under a guard
+    uint32_t ecs = rd<uint32_t>(ped + 0x9C);
+    uintptr_t meta = fn<uintptr_t (*)(uint32_t)>(S_METAPED.rva)(ecs);
+    if (!meta) return 0;
+    uint32_t count = rd<uint32_t>(meta + 0x160);
+    if (count > 512) return -1;
+    uintptr_t model = rd<uintptr_t>(ped + 0x20);
+    uint32_t g = model >= 0x10000 ? rd<uint32_t>(model + 0x264) : 0;
+    uint32_t gender = g != 0 && g != 0xF6A70676u ? 1u : 0u;
+    for (uint32_t i = 0; i < count; i++) {
+        uintptr_t block = rd<uintptr_t>(meta + 0x168 + (uintptr_t)(i / 3) * 8);
+        uintptr_t entry = block + (uintptr_t)(i % 3) * 0x28;
+        uintptr_t def = rd<uintptr_t>(entry), record = rd<uintptr_t>(entry + 8);
+        uint32_t item = rd<uint32_t>(def + 0x50);
+        WornKey k{};
+        k.category = rd<uint32_t>(def + 0x54);
+        bool has = false;
+        for (uint32_t at = 0; record >= 0x10000 && at <= 0x20 && !has; at += 4)
+            if (rd<uint32_t>(record + at) == item && *(const uint8_t*)(record + at + 11) == 0xFF) { memcpy(k.key, (const void*)(record + at), 12); has = true; }
+        if (!has && item) {
+            uint32_t pack = record >= 0x10000 ? rd<uint32_t>(record + 4) : 0;
+            alignas(16) uint8_t o[16] = {};
+            fn<void (*)(uint8_t*, uint32_t, uint32_t, uint32_t)>(S_ITEM_KEY.rva)(o, item, gender, pack);
+            o[10] = 0x0F;
+            if (*(uint32_t*)o == item && o[11] == 0xFF) { memcpy(k.key, o, 12); has = true; }
+        }
+        if (has) out.push_back(k);
+    }
+    return (int)count;
+}
+int worn(uintptr_t ped, std::vector<WornKey>& out) {
+    out.clear();
+    if (!ped || !sites()) return -1;
+    int n = -1;
+    __try { n = readWorn(ped, out); } __except (EXCEPTION_EXECUTE_HANDLER) { n = -1; }
+    if (n < 0) out.clear();
+    return n;
+}
+// The engine's calls of the dressing by keys, each under a guard of its own (a function with a guard holds no object to destroy)
+static int assetResident(const uint8_t* key) {
+    __try { return fn<bool (*)(const uint8_t*)>(S_ASSET_RESIDENT.rva)(key) ? 1 : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+static bool removeCategories(uintptr_t ped, const Slice* s) {
+    __try { fn<void (*)(uintptr_t, const Slice*, void*, uint8_t)>(S_METAPED_REMOVE.rva)(ped, s, nullptr, 0x1D); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static bool assetRequest(uint8_t* out, const uint8_t* key, uintptr_t ped) {
+    __try {
+        V3 p;
+        Quat q;
+        transformOf(ped, p, q);
+        alignas(16) uint8_t none[64] = {};
+        alignas(16) float pos[4] = {p.x, p.y, p.z, 0.f};
+        fn<void* (*)(uint8_t*, const uint8_t*, uint32_t, const float*, const void*, const void*)>(S_ASSET_REQUEST.rva)(out, key, 0, pos, none, none + 32);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// With the test "okeys": a stand-in of a clip of another session, dressed by the keys of the recording's pieces, as ViceHook's
+// pedWornEquip does it. First its own pieces of the categories the recording has come off (the game's own removal), then each piece
+// of the recording: its asset asked for until the game has it, and the apply-item-to-ped native. One piece a tenth of a second: the
+// look is rebuilt a frame or two after each. 0 while it goes on, 1 dressed, -1 given up (twelve seconds at the most).
+int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& want) {
+    if (k.state == 1) {
+        k.state = sites2() ? 2 : -1;
+        k.t0 = nowSec();
+    }
+    if (k.state != 2) return k.state == 3 ? 1 : -1;
+    double now = nowSec();
+    if (now - k.t0 > 12) { k.state = -1; return -1; }
+    std::vector<WornKey> mine;
+    if (worn(ped, mine) < 0) { k.state = -1; return -1; }  // what it wears now: the item in the first four bytes of each key
+    if (!k.cleared) {
+        uint32_t cats[64];
+        uint32_t n = 0;
+        for (const WornKey& m : mine) {
+            bool recorded = false, have = false;
+            for (const WornKey& w : want) recorded |= w.category == m.category;
+            for (uint32_t c = 0; c < n; c++) have |= cats[c] == m.category;
+            if (recorded && !have && n < 64) cats[n++] = m.category;
+        }
+        k.cleared = true;
+        k.done = now;
+        k.removed = n;
+        if (!n) return 0;
+        Slice s{cats, n, 0};
+        if (!removeCategories(ped, &s)) { k.state = -1; return -1; }
+        return 0;
+    }
+    if (now - k.done < 0.1) return 0;
+    for (size_t i = 0; i < want.size(); i++) {
+        bool wears = false;
+        for (const WornKey& m : mine) wears |= memcmp(m.key, want[i].key, 4) == 0;
+        if (wears) continue;
+        alignas(16) uint8_t key[16] = {};
+        memcpy(key, want[i].key, 12);
+        uint32_t item;
+        memcpy(&item, key, 4);
+        k.waiting = item;
+        int resident = assetResident(key);
+        if (resident < 0) { k.state = -1; return -1; }
+        if (!resident) {
+            if (now - k.asked >= 1) {
+                k.asked = now;
+                k.asks++;
+                alignas(16) uint8_t out[16] = {};
+                if (!assetRequest(out, key, ped)) { k.state = -1; return -1; }
+            }
+            return 0;
+        }
+        uint64_t lo, hi;
+        memcpy(&lo, key, 8);
+        memcpy(&hi, key + 8, 4);
+        bool on = call<bool>(N::OUTFIT_WEAR, handleOf(ped), game::Ent{lo, hi}, (uint64_t)1);  // apply-item-to-ped: the piece by its key, the flag 1 as the game's own equip passes it
+        k.done = now;
+        k.given++;
+        if (!on) k.refused++;
+        return 0;
+    }
+    k.state = 3;
+    k.waiting = 0;
+    return 1;
+}
+
 // The dev command "outfit" ("look" is the mouse look of the tests): what save gives for one person, step by step, and the collection given back at once: a try of the
 // natives on one person before a recording asks them for everybody near the camera.
 void tryOne(uintptr_t ped) {

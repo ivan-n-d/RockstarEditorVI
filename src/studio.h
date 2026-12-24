@@ -157,6 +157,14 @@ void turnProbe();                       // the dev command "ptxeuler": what the 
 // and its look is asked for and put on the stand-in a few ticks later. The collections are the game's until it is left:
 // look::keep remembers a clip's by its tracks' order, look::recall gives them to the clip when it is read again.
 namespace look {
+struct Keys {  // a stand-in being dressed by the keys of the recording's pieces (the test "okeys")
+    int state = 0;  // 1 to begin, 2 going on, 3 dressed, -1 given up
+    double t0 = 0, done = 0, asked = 0;  // begun; the last piece put on, or the clearing; the last request for an asset
+    bool cleared = false;                // its own pieces of the recorded categories are off
+    uint32_t removed = 0, given = 0, refused = 0, asks = 0, waiting = 0;  // categories cleared; pieces the native was asked for; it refused; requests made; the item waited for
+};
+int worn(uintptr_t ped, std::vector<WornKey>& out);    // what a person wears now: the key of each piece and its category; how many pieces it has, -1 where reading faulted
+int byKeys(Keys& k, uintptr_t ped, const std::vector<WornKey>& worn);  // each tick of a stand-in: 0 it goes on, 1 dressed, -1 given up
 struct Dress {  // a stand-in being dressed
     int state = 0;  // 1 the look is asked for, 2 put on (the ped is rebuilt a moment later), 3 done, -1 it never will be
     uint32_t outfit = 0;

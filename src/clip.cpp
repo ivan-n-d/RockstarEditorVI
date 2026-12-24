@@ -197,7 +197,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 11;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
+constexpr uint32_t kMagic = 0x43365652, kVersion = 12;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -262,7 +262,7 @@ bool saveClip(Clip& c) {
         for (auto& t : c.tracks) {
             o.v(t.type); o.v(t.player); o.v(t.model); o.v(t.ptr); o.v(t.slot);
             o.a(t.x);
-            o.a(t.look.parts); o.v(t.look.kit); o.v(t.look.preset); o.v(t.look.plate); o.a(t.lights); o.a(t.door); o.a(t.hand);  // (t.outfit is a number of this run of the game: never written)
+            o.a(t.look.parts); o.v(t.look.kit); o.v(t.look.preset); o.v(t.look.plate); o.a(t.lights); o.a(t.door); o.a(t.hand); o.a(t.worn);  // (t.outfit is a number of this run of the game: never written)
             o.v<uint32_t>((uint32_t)t.states.size());  // people's doings, field by field, that no padding goes into the file
             for (const auto& s : t.states) { o.v(s.t); o.v(s.state); o.v(s.seat); o.v(s.speed); o.v(s.vehicle); }
             o.v<uint32_t>((uint32_t)t.pose.layouts.size());
@@ -488,6 +488,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         i.a(t.x);
         if (c->version >= 2) { i.a(t.look.parts); i.v(t.look.kit); i.v(t.look.preset); i.v(t.look.plate); i.a(t.lights); }
         if (c->version >= 4) { i.a(t.door); i.a(t.hand); for (auto& d : t.door) if (d.n > 8) d.n = 0; }
+        if (c->version >= 12) i.a(t.worn);
         if (c->version >= 8) {
             uint32_t states = 0;
             i.v(states);
@@ -588,9 +589,9 @@ std::vector<ClipInfo> listClips() {
         if (open(i, e.path()) && readInfo(i, c)) r.push_back(std::move(c));
     }
     std::sort(r.begin(), r.end(), [](const ClipInfo& a, const ClipInfo& b) {
-        FILETIME x, y;
-        SystemTimeToFileTime(&a.made, &x);
-        SystemTimeToFileTime(&b.made, &y);
+        FILETIME x = {}, y = {};  // a date that is no date (a clip of the self test, a damaged file) makes the conversion fail and leave its
+        if (!SystemTimeToFileTime(&a.made, &x)) x = {};  // result as it was: a comparison of what stood on the stack, in no order, and the
+        if (!SystemTimeToFileTime(&b.made, &y)) y = {};  // sort ran back before its first element (the self test crashed by that, 2026-12-24)
         return CompareFileTime(&x, &y) > 0;
     });
     return r;

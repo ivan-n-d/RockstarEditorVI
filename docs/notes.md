@@ -1264,3 +1264,33 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   for those parked far off; the largest gaps 0.56 to 3.8 s. A car is animated by the engine seldom while it is 20 m and more from
   the player, so its wheels are still in the recording. Not begun.
 - **Build 81 besides:** nothing else; the hands were not measured yet (no recording was made in the session of build 80).
+
+- **Build 82: what a person wears, piece by piece, in the clip (format 12).** As ViceHook's `pedWornKeys` (MIT). The look object by the
+  id at +0x9C is ViceHook's "metaped", `game+0xFE83B0` (`S_METAPED`: `mov eax, ecx; and eax, 0x3E0000; cmp eax, 0x60000; ...`; the
+  mod's `S_PED_APPEARANCE` `0x50A16E0` and `S_ANIM_COMPONENT` `0x4FA1860` begin with the same bytes and are other functions of the
+  same shape); in it a count of pieces at +0x160 and, from +0x168, blocks of three entries of 0x28 bytes; an entry's first qword is
+  the piece's definition (+0x50 its item, +0x54 its category), at +8 a record. A piece's key is 12 bytes beginning with the item and
+  ending in 0xFF: in the record's first 0x20 bytes, or made by the game's key builder (`S_ITEM_KEY` `0x1A67930`: `void(key[12],
+  item, gender, pack)`, gender 1 when the model's (`ped + 0x20`) +0x264 is neither 0 nor 0xF6A70676; byte 10 = 0x0F as the game's
+  equip asks). `look::worn(ped, out)` reads them under a guard; the recorder asks once a person within the radius, whatever the
+  config says (`Live::wornAsked`), and the clip keeps `Track::worn` (a key and a category a piece; pieces without a key are not kept
+  and are counted). `look::byKeys` (the test `okeys`, `[playback] outfit_keys`, off): the stand-in's own pieces of the categories the
+  recording has are taken off by the game (`S_METAPED_REMOVE` `0x27AB720`: `void(ped, {u32* categories, u32 count, u32 pad}*, 0,
+  0x1D)`), then each recorded piece it does not wear yet: `S_ASSET_RESIDENT` `0x19E4DD0` (`bool(key[12])`), else `S_ASSET_REQUEST`
+  `0x7A0E80` (`void*(out[12], key[12], 0, pos[4], none, none)`, asked once a second) until it is there, then
+  `APPLY_ITEM_TO_PED(ped, key in two cells, 1)`; one piece a tenth of a second; given up after twelve seconds. (Not used:
+  `S_METAPED_REMOVE_ITEM` `0x19E50C0`, a piece by its item.) Every site's first 16 bytes are as in ViceHook's patterns of this build.
+  `tools\\clipinfo.py` reads format 12; nothing of build 82 seen in game yet.
+- **A fault of the self test, found on the way (build 82).** From 06:05 on `selftest.exe` died at once when started from the shell
+  (0xC0000005 in `SystemTimeToFileTime`, an address ending in ...FFEC) and passed when started through cmd or under AddressSanitizer.
+  Found with `dbg.exe` (a smallest debugger in the Temp folder: the debug API, the exception's place, the return addresses on the
+  stack) and the linker's map (`LINK=/MAP:... /DEBUG`): `listClips()`'s sort. The clips the self test saves have no date (`made` is
+  all zeros), `SystemTimeToFileTime` fails on them and leaves its result as it stood on the stack; the comparator compared that, in
+  no order, and the insertion sort of the STL, which goes back unguarded while the comparator says "before", ran back before the
+  first element. Old, from the first list; it showed now because the self test's clips stay in the folder until it ends and the
+  garbage on the stack changed with the shell's environment. Mended: a date that is no date is one and the same. The self test keeps
+  its clips with `KEEP_SELFTEST_CLIP=1`.
+- **AddressSanitizer on the self test:** `CL=/fsanitize=address cmake --build build --config Release --target selftest --clean-first`
+  with MSYS' path conversion off (`MSYS_NO_PATHCONV=1`), then the exe with the MSVC `bin\\Hostx64\\x64` in the PATH (it wants
+  `clang_rt.asan_dynamic-x86_64.dll`). It found nothing here (the fault is a comparison of what was never written, and its own
+  stack is other).

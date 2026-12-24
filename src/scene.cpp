@@ -47,6 +47,7 @@ struct Actor {
     uint32_t collectionOf = 0;          // the weapon the synchronous give was tried for
     int rearmed = 0;                    // how often the game had put its weapon away and it was put back
     look::Dress dress;                  // being dressed as the recording saw it
+    look::Keys keys;                    // the same by the keys of the pieces (the test "okeys": a clip of another session)
     lod::View lod;                      // the engine's detail of it, held at the best while it is on stage
     bool dressWanted = false, dressSaid = false;
     bool wrecked = false;               // made a wreck, as the recording has it from some moment on
@@ -1391,6 +1392,16 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
                     if (a.refusedN < 4) a.refused[a.refusedN++] = a.giveKey;
                 } else if (a.gotN < 4) a.got[a.gotN++] = a.giveKey;
             }
+        }
+        if (g_cfg.outfitKeys && a.spawned && !a.dressWanted && !tr.player && tr.type == 0 && !tr.worn.empty() && a.keys.state == 0) {  // a stand-in of a clip of another session: by the keys of the recording's pieces (look.cpp)
+            a.keys.state = 1;
+            if (g_cfg.diagnostics) logf("person %d: to be dressed by the keys of %zu pieces", a.track, tr.worn.size());
+        }
+        if (a.keys.state == 1 || a.keys.state == 2) {
+            int r = look::byKeys(a.keys, a.ptr, tr.worn);
+            if (r && g_cfg.diagnostics)
+                logf("person %d: %s (%.2f s after it was made): %u pieces put on, %u refused by the game, %u asks for an asset, %u categories cleared%s", a.track,
+                     r > 0 ? "dressed as recorded, piece by piece" : "could not be dressed by keys: given up", nowSec() - a.born, a.keys.given, a.keys.refused, a.keys.asks, a.keys.removed, a.keys.waiting ? "" : "");
         }
         if (a.dress.state > 0 && look::step(a.dress, handleOf(a.ptr))) {
             pose::setDressed(a.pose, a.dress.state == 3);  // in the recording's clothes its garments go by size (mapGroups)

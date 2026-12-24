@@ -14,6 +14,7 @@ struct Bang {  // an explosion of the recording (fx.cpp): when, where, of what k
     float radius = 0, reach = 0;
     uint8_t a = 0, b = 0;
 };
+struct WornKey { uint8_t key[12]; uint32_t category = 0; };  // a piece a person wears: the game's 12-byte key of it (it starts with the item and ends in 0xFF), and its category
 struct HandKey { float t; uint32_t key; };  // what a person holds from t on: the key GET_CURRENT_PED_WEAPON gives (0 or Unarmed: nothing)
 
 // A vehicle's door on playback: the game is asked of it only when its place moves by a fifth, or it opens or shuts.
@@ -57,6 +58,7 @@ struct Track {
     std::vector<HandKey> hand;  // people
     std::vector<StateKey> states;  // people: what they were doing (clips of version 8)
     uint32_t outfit = 0;       // people: the game's collection of what this one wore when it was first recorded (look.cpp); good in the run of the game it was made in only, so never written to a file
+    std::vector<WornKey> worn;  // people: what this one wore, piece by piece (clips of version 12): good in any run of the game
     pose::Track pose;
     uint32_t lightsAt(float t) const;
     const DoorKey* doorsAt(float t) const;  // the last one taken at or before t

@@ -113,6 +113,8 @@ int main() {
     t.look.parts = {3, 7, 0xF2345678};
     t.look.kit = 5;
     t.outfit = 777;  // set as a recording would: the file must not keep it
+    t.worn.push_back({{1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0x0F, 0xFF}, 7});  // what it wears, piece by piece: kept, and good in any session
+    t.worn.push_back({{5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0x0F, 0xFF}, 9});
     memcpy(t.look.plate, "SHEEP 17", 8);
     t.lights = {{0.5f, 1}, {2, 3}, {3, 0}};
     t.door = {{0.5f, 8, {}, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}, {2.f, 8, {}, {0.3f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}}, {2.08f, 8, {}, {0.6f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f}},
@@ -149,6 +151,7 @@ int main() {
         CHECK(p.layouts.size() == 2 && p.sample(0.5f, x, &lay) && x.size() == 137 && p.sample(1.5f, x, &lay) && x.size() == 130 && lay.groups.size() == 2);
         CHECK(lay.ids.size() == 2 && lay.ids[0] == 5555 && lay.ids[1] == 6666);  // and with them the garments' identity
         CHECK(l->tracks[0].outfit == 0);  // a collection's number is of one run of the game: never in a file
+        CHECK(l->tracks[0].worn.size() == 2 && l->tracks[0].worn[0].category == 7 && l->tracks[0].worn[1].key[3] == 8 && l->tracks[0].worn[1].key[10] == 0x0F && l->tracks[0].worn[1].key[11] == 0xFF && l->tracks[1].worn.empty());
         for (float at : {0.5f, 1.5f}) {
             CHECK(p.sample(at, x) && two.sample(at, y) && x.size() == y.size());
             for (size_t k = 0; k < x.size(); k++) {

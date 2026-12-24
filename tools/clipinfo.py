@@ -60,6 +60,8 @@ def load(path):
             t["hand"] = i.vec("fI")           # HandKey: from when on, which key is in the hand
         else:
             t["doors"], t["hand"] = 0, ()
+        if ver >= 12:
+            t["worn"] = i.vec("12xI")  # what a person wears, piece by piece (build 82): a 12-byte key and a category a piece
         if ver >= 8:  # what a person did: time, state, seat, speed, the track of the vehicle
             t["states"] = [i.v("fBbfi") for _ in range(i.v("I"))]
         else:
