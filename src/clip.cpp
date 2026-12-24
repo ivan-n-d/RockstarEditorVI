@@ -383,7 +383,61 @@ static void repairRebase(Clip& c) {
     }
     if (held || filled || dropped) logf("the frames where the origin of a body was put on the ground or back up a frame before its pose followed, mended at the load: %u place keys held where the body was, %u gaps left by builds 75 and 76 filled, %u pose keys left out (a pose that did not go with its place)", held, filled, dropped);
 }
-// A clip saved before build 69 names another vehicle in its "in vehicle" keys (the recorder's fault, said where it is mended):
+// A flash of the root (the clip of 05:01, person 41, a deputy lying after a knock-down, 28.35 to 28.49 s). For five keys the frame held
+// the root bone of a standing animation: turned 159 degrees and 0.9 m from where it lay, while every other bone stayed as the body
+// lay, and the origin was back at its standing height; then the root's place was where it had been. On the screen the body stood up
+// on its root for a fifth of a second and lay down again ("he lay and jerked", the user, 2026-12-24). Such a run of keys is left out,
+// and the place held where the body was: the root alone turned by 120 degrees or more and moved 0.3 m or more from the key before the
+// run; 0.3 s at the most; the other bones as they were; the root's place back within 0.15 m after the run. Over eight clips (about
+// 380 people): this one run, and nothing else.
+static void repairFlash(Clip& c) {
+    uint32_t runs = 0, keys = 0;
+    std::vector<pose::Bone> a, b, d;  // the key before the run, the run's first key, a key looked at
+    auto turn = [](const Quat& x, const Quat& y) {
+        float n = std::sqrt((x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w) * (y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w));
+        if (!(n > 0.f)) return 0.f;
+        return (float)(2.0 * std::acos(std::min(1.0, std::abs((double)(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) / n))) * 57.295779513);
+    };
+    for (auto& t : c.tracks) {
+        if (t.type != 0 || t.pose.times.size() < 4) continue;
+        pose::Track& p = t.pose;
+        auto root = [&](size_t i) { return p.sample(p.times[i], d) && !d.empty() && d[0].qs == pose::kValue && d[0].ps == pose::kValue; };
+        size_t s = 1;
+        while (s + 1 < p.times.size()) {
+            bool run = p.seg[s] == p.seg[s - 1] && p.sample(p.times[s - 1], a) && root(s);
+            size_t e = s, n = s + 1;
+            if (run) {
+                b = d;
+                run = turn(b[0].q, a[0].q) >= 120.f && length(b[0].p - a[0].p) >= 0.3f;
+            }
+            if (run) {
+                while (n < p.times.size() && p.seg[n] == p.seg[s] && root(n) && turn(d[0].q, b[0].q) <= 20.f && length(d[0].p - b[0].p) <= 0.1f) n++;
+                e = n - 1;  // the run is s .. e; n is the key after it
+                run = n < p.times.size() && p.seg[n] == p.seg[s] && p.times[n] - p.times[s - 1] <= 0.3f && root(n) && length(d[0].p - a[0].p) <= 0.15f;
+            }
+            if (run) {  // the other bones stay as they were through the run
+                size_t m = std::min(std::min(a.size(), b.size()), (size_t)220);
+                for (size_t i = s; run && i <= e; i++) {
+                    if (i == s) d = b;
+                    else run = root(i);
+                    for (size_t k = 1; run && k < m; k++) run = !(d[k].qs == pose::kValue && a[k].qs == pose::kValue) || turn(d[k].q, a[k].q) <= 20.f;
+                }
+            }
+            if (!run) { s++; continue; }
+            size_t j0 = t.x.size();  // the place key the run is held at: the last one at or before the key before the run
+            for (size_t j = 0; j < t.x.size() && t.x[j].t <= p.times[s - 1] + 1e-4f; j++) j0 = j;
+            if (j0 < t.x.size())
+                for (auto& k : t.x)
+                    if (k.t > p.times[s - 1] && k.t < p.times[n]) { k.p = t.x[j0].p; k.q = t.x[j0].q; }
+            for (size_t i = s; i <= e; i++) p.erase(s);
+            runs++;
+            keys += (uint32_t)(e - s + 1);
+            // s is the key that followed the run now, looked at against the key that preceded it
+        }
+    }
+    if (runs) logf("the frames where a body's root alone stood up for a fifth of a second and lay back, mended at the load: %u runs, %u pose keys left out, the place held", runs, keys);
+}
+// A clip saved before build 69 names another vehicle in its \"in vehicle\" keys (the recorder's fault, said where it is mended):
 // the vehicle a person sat in is the recorded vehicle whose place at that moment is the person's. Each such key is looked at: where
 // the named vehicle stands within 8 m of the person it stays; else the recorded vehicle nearest the person, within 6 m, is named.
 static void repairSeats(Clip& c) {
@@ -517,6 +571,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     if (c->version < 3) steadyTimes(*c);
     if (c->version < 10) repairSeats(*c);
     repairRebase(*c);
+    repairFlash(*c);
     extendTracks(*c);
     c->objects = 0;
     for (const auto& t : c->tracks) c->objects += t.type == 2;

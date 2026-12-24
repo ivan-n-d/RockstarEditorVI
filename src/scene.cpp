@@ -58,6 +58,9 @@ struct Actor {
     double seatedAt = 0;                 // when the game took it into the seat
     float seatSaid = -1.f;              // the key of the recording last said of as naming a vehicle far from the person
     float seatSaid2 = -1.f;             // the key last said of as one the game would not seat it for
+    V3 seatLocal;                       // where the recording had the body in its car as it was seated: let out of the seat when the recording has it away from there
+    bool seatHas = false;
+    float seatSaid3 = -1.f;             // the key last said of as one it left its seat in
     bool jerk = false;                  // jjerk looks at this body
     struct Tick { float t = 0, e[3] = {}, dp = 0, dq = 0, ro = 0; uint32_t pb = 0; };  // jcatch: what a tick found
     Tick tick[16] = {};
@@ -592,11 +595,34 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
             if (o.track == k->vehicle) { v = &o; break; }
     Ent vh = v && v->ptr && v->dressed ? handleOf(v->ptr) : Ent{};
     if (!want || !vh) {
-        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; a.seatTries = 0; a.seatSaid2 = -1.f; }
+        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; a.seatTries = 0; a.seatSaid2 = -1.f; a.seatHas = false; }
         return false;
     }
     if (a.seated) {
-        if (call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false)) { v->carrying = nowSec(); return true; }
+        if (call<bool>(N::IS_PED_IN_VEHICLE, h, vh, false, false, false)) {
+            // The recording has the body away from where it sat in this car: it is getting out. The state is asked for five times a second
+            // and said "in a vehicle" a second after the getting out began, and until then the body sat in the game's seat: it was put out
+            // beside the car at once, without the getting out ("he got out without any animation", the user, 2026-12-24).
+            V3 w, there;
+            Quat z;
+            if (a.seatHas && g_clip->tracks[k->vehicle].at(t, w, z)) {
+                there = rotate(conj(z), p - w);
+                if (length(there - a.seatLocal) > 0.35f) {
+                    call(N::WARP_PED_OUT_OF_VEHICLE, h);
+                    a.seated = false;
+                    a.seatTries = 0;
+                    a.seatSaid2 = -1.f;
+                    a.seatHas = false;
+                    if (g_cfg.diagnostics && a.seatSaid3 != k->t) {
+                        a.seatSaid3 = k->t;
+                        logf("person %d: the recording has it away from its seat in vehicle %d at %.2f s: on foot again, posed by the recording", a.track, k->vehicle, t);
+                    }
+                    return false;
+                }
+            }
+            v->carrying = nowSec();
+            return true;
+        }
         a.seated = false;  // out of the seat: the game's doing, or a piece of the recording before it
         a.seatTries = 0;
     }
@@ -645,6 +671,10 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
     if (a.seated) {
         a.seatedAt = now;
         v->carrying = now;
+        V3 w;
+        Quat z;
+        a.seatHas = g_clip->tracks[k->vehicle].at(t, w, z) != false;
+        if (a.seatHas) a.seatLocal = rotate(conj(z), p - w);
         if (g_cfg.diagnostics) logf("person %d: put into seat %d of vehicle %d at %.2f s", a.track, s, k->vehicle, t);
     }
     return a.seated;
@@ -1425,6 +1455,18 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);
+            if (a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync: the car it sits in, where the recording has it and where it is
+                const StateKey* s = tr.stateAt(t);
+                V3 w, vs;
+                Quat z, vq;
+                if (s && s->vehicle >= 0 && s->vehicle < (int)g_clip->tracks.size() && g_clip->tracks[s->vehicle].at(t, w, z))
+                    for (auto& o : g_actors)
+                        if (o.track == s->vehicle && o.ptr) {
+                            transformOf(o.ptr, vs, vq);
+                            logf("sync: vehicle   %.4f clip %.4f: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f (%.2f m away)", nowSec(), (double)t, (double)w.x, (double)w.y, (double)w.z, (double)vs.x, (double)vs.y, (double)vs.z, (double)length(w - vs));
+                            break;
+                        }
+            }
             // The place of the body is looked at half a second after the game took it into the seat (before that it still reads
             // where the body stood by the door: 1.1 to 1.5 m from the seat), and the body is put where the recording has it only when
             // it is 5 m and more away. Until build 70 every body seated was put there by hand at once, which drew it out of the seat,

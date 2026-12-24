@@ -187,6 +187,35 @@ int main() {
             CHECK(l->tracks[0].pose.sample(7 / 30.f, o) && o[0].ps == pose::kValue && near_(o[0].p.z, 0.f));
         }
     }
+    {   // a flash of the root (the clip of 05:01, person 41): for three keys the root alone is turned and moved, the origin back up; then its place is back
+        Clip h;
+        h.id = h.name = "selftest flash";
+        h.duration = 0.4f;
+        Track p;
+        p.player = true;
+        pose::Frame fr;
+        fr.layout.groups = {3};
+        fr.layout.bones = 3;
+        fr.bones.resize(3);
+        fr.bones[0].ps = pose::kValue;
+        fr.bones[0].qs = pose::kValue;
+        for (int i = 0; i < 12; i++) {
+            bool flash = i >= 4 && i <= 6;
+            p.x.push_back({i / 30.f, {float(i), 5, flash ? 5.9f : 5.f}, quatFromEuler({})});
+            fr.bones[0].p = flash ? V3{0, 0, -0.9f} : V3{0, 0, 0.02f};
+            fr.bones[0].q = i >= 4 ? normalize(Quat{1, 0, 0, 0.05f}) : Quat{};  // the root stays turned after the run, as in the clip
+            p.pose.add(i / 30.f, fr);
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest flash");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].pose.times.size() == 9);
+        if (l && l->tracks.size() == 1) {
+            bool held = true;
+            for (const auto& k : l->tracks[0].x) held = held && k.p.z == 5.f;
+            CHECK(held && l->tracks[0].pose.times[3] == 3 / 30.f && l->tracks[0].pose.times[4] == 7 / 30.f);
+        }
+    }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version
         auto o = loadClip(i.id);
         CHECK(o && !o->tracks.empty());

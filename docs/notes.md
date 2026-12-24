@@ -1226,3 +1226,41 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   called (a frame late) or from a later evaluation of the same skeleton in that frame (`handFill`), and on playback written into the
   entries after the pose routine where no channel reaches them (`postHands`, then the engine's `4DA4DB0`); `jsync` writes its tick
   line for a body seated by the game too. Nothing of build 80 seen in game yet.
+
+- **Seen in game by the user (2026-12-24, build 80; the clips of 05:01 and 04:16, both of earlier sessions):** the hand under the
+  ground is gone and the man who "flew up" does not. Stand-ins come "in random clothes, even a random skin colour", a watch floats
+  (task 8: by the log "0 to be dressed as recorded, 38 without their clothes kept": the mod never dressed a stand-in of another
+  session; it showed now because both clips were recorded before). Cars that arrived from afar "slide like in Photoshop". A deputy
+  (person 41 of 05:01) got out of his car "without any animation", held a pistol he never drew, and "lay and jerked"; without the
+  pistol he lay still (the user proved the dependency).
+- **The weapon in the hand.** `handKey` (recorder.cpp) asked GET_CURRENT_PED_WEAPON, whose core (`0x213CCD0(ref, u32* out, slot, bool)`)
+  names the weapon of a slot whether it is drawn or not: a deputy's pistol on his belt was put into the stand-in's hand, and the
+  game's own armed behaviour then fought the mod's placing of the lying body (the catcher, 26.6 to 27.8 s: "the entity 0.82 m from
+  where the mod put it the tick before (-0.31 +0.37 +0.67)"). `_IS_PED_CURRENT_WEAPON_HOLSTERED` (`0x272EFAD142263DCA`, handler
+  `0x4A89310`) is a plain getter: `record = 0x4F3A1D0(id at +0x9C)`, `weapon = 0x50975B0(record + 0x1410, 0)`, `byte +0x11C8 & 8`.
+  `_GET_PED_CURRENT_HELD_WEAPON` (`0x213C790`): `*(component + 0x90)->+0x28`. **Build 81:** a holstered weapon is not put into a
+  stand-in's hand (the hand key is 0 then); the count is said at the end of a recording.
+- **A flash of the root (person 41, 28.354 to 28.522 s; `flash_sim.py`).** Five keys in which only bone 0 differs: turned 159 degrees
+  (w 0.97 to 0.04) and moved 0.91 m, the other 549 bones as the body lay; the origin back at its standing height (28.493), the hole
+  key at 28.488 among them; after the run the root's place is back (within 0.11 m) while its turn stays. The frame of those keys held
+  the standing animation's root over the lying limbs: the body stood up on its root for a fifth of a second and lay back.
+  **Build 81 (`repairFlash`, clip.cpp, at the load):** a run where the root alone turns 120 degrees or more and moves 0.3 m or more
+  from the key before it, 0.3 s at the most, the other bones (the first 220) as they were, and the root's place back within 0.15 m
+  after it: its pose keys are left out, its place keys held where the body was. Over eight clips: one run (this). Root flips that
+  last longer are left (persons 66 and 67 of 00.22 at 43.4 s, 137 and 138 of 02.46, person 40 of 02.51: 0.4 to 1.0 s: not looked into).
+- **`jsync 10 7` with build 80 (the clip of 04.16, person 7; 284 ticks, 193 of them seated).** On foot to the car: 0.00 to 0.07 m behind
+  the recording (one tick). From 8.0 s the recording's origin goes down (29.50 to 29.04 at 8.54 s: he sits in) and the body stays at
+  29.27: **the engine will not have a stand-in on foot lower than its standing height** (put lower every tick, back up every frame);
+  seated by the game at 8.54 s (0.23 m at once). Seated while the car stands: within 1.1 cm. As the car drives: the seated body 0.05
+  to 0.74 m behind the recording, 0.49 m when the clip is paused again (not a lag then: an offset). Whether it is the car (placed by
+  ENTITY_COORDS_NO_OFFSET) or the seat is not known: build 81's jsync writes a line for the car too.
+- **The getting out (person 41 of 05:01 against vehicle 36, in the car's frame):** the seat at (-0.44, 0.05, 0.27); from 13.6 s the
+  recorded origin leaves it, 0.8 m by 14.7 s, the root rising from 0.33 below the origin to it; the state keys say "in vehicle" until
+  14.09 and "walk" from 14.72. The mod kept the body in the game's seat until the state changed, then set it beside the car.
+  **Build 81:** the place where the recording had the body in its car as it was seated is kept (`Actor::seatLocal`); when the recording
+  has it 0.35 m or more from there, the body is taken out of the seat and posed by the recording (said once a state key).
+- **The wheels of a car that came from afar (the clip of 05:01):** the skeleton of a car holds its wheels (vehicle 36: 362 + 4 + 33 +
+  9 + 9 + 3 bones); pose keys: 23 to 27 a second near the player (vehicles 21, 23, 49, 55), 10 (35), 4.5 (26), 3 (27), and 0.7 to 3
+  for those parked far off; the largest gaps 0.56 to 3.8 s. A car is animated by the engine seldom while it is 20 m and more from
+  the player, so its wheels are still in the recording. Not begun.
+- **Build 81 besides:** nothing else; the hands were not measured yet (no recording was made in the session of build 80).

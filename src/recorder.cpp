@@ -20,6 +20,7 @@ static std::vector<PedStat> g_stat;
 static int g_outfits, g_noOutfit;  // what people wore: kept by the game, or not
 static std::shared_ptr<Clip> g_clip;
 static std::vector<Live> g_live;
+static int g_holstered = 0;  /* looks at what a person holds that found the weapon in its holster: not put into a stand-in's hand */
 static int g_holesHeld = 0, g_holesDropped = 0;  /* the holes of the capture mended as they came: place keys held, pose keys left out */
 static int g_afterLooked = 0, g_afterBodies = 0, g_afterBones = 0;  /* what the capture does not hold: people looked at, those with other bones after the passes, their bones by the first look */
 // loose things that move while the recording runs (objectsTick)
@@ -77,6 +78,7 @@ static void begin() {
     g_noBone.clear();
     g_outfits = g_noOutfit = 0;
     g_holesHeld = g_holesDropped = 0;
+    g_holstered = 0;
     g_cuts.clear();
     g_t = 0;
     g_living.clear();
@@ -244,6 +246,15 @@ static void holdGarments(Live& l, pose::Frame& f) {
 static uint32_t handKey(uintptr_t ped) {  // what it holds: the key GET_CURRENT_PED_WEAPON gives (0 or Unarmed: nothing)
     uint64_t out[2] = {};
     Ent h = handleOf(ped);
+    if (!h) return 0;
+    // A weapon in its holster is not in the hand: GET_CURRENT_PED_WEAPON names it all the same (a deputy's pistol on his belt, and
+    // the stand-in held it drawn: "he holds a pistol he never drew", jerking as he lay, the user, 2026-12-24). The core of this native
+    // reads one flag of the weapon component and nothing else.
+    if (call<bool>(N::IS_PED_CURRENT_WEAPON_HOLSTERED, h)) {
+        call(N::CURRENT_PED_WEAPON, h, (void*)out, 0, false);
+        if (out[0]) g_holstered++;
+        return 0;
+    }
     if (h) call(N::CURRENT_PED_WEAPON, h, (void*)out, 0, false);
     return (uint32_t)out[0];
 }
@@ -294,6 +305,7 @@ static void finish(bool save) {
                      hands[i].taken ? "; taken from the skeleton (the test hands)" : "", hands[i].later ? "; other evaluations of its skeleton after a capture" : "");
         }
     if (g_cfg.diagnostics && handPeople) logf("hands: %d people with bones of the hands the frame has no channel for, of them %d with such a bone moving in the skeleton or posed other than the model rests%s", handPeople, handMoving, g_cfg.hands ? " (the test hands was on)" : "");
+    if (g_cfg.diagnostics && g_holstered) logf("what they held: %d looks found a weapon in its holster: not in the hand, not given to a stand-in", g_holstered);
     if (g_cfg.diagnostics && (g_holesHeld || g_holesDropped)) logf("the holes of the capture mended as they came: %d place keys held where the body was, %d pose keys left out (a pose that did not go with its place)", g_holesHeld, g_holesDropped);
     // Bodies of which nothing could be posed (an animal that showed a skeleton late, or not for long): not in the file. Their
     // stand-ins would be statues (2026-12-23)
