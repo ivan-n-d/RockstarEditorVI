@@ -1397,21 +1397,55 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   session), in the format asked for; the table of the dressing (question 4) is mechanical (a person "as its model has it" is counted
   with 0.00 s), so its numbers are to be read, not taken. Good for: such extractions, with the questions numbered and the format given.
 
-## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order of 2026-12-25)
+## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order and the watch of 2026-12-25)
 
 - **The standing order (the user, 2026-12-25): routine, simple and middle tasks are given to the junior agent, so that the main agent's tokens
   and the user's money are spared. It is to be used regularly and from the start of a work, not remembered when all else is done.**
-- Where it is (2026-12-25): the server "ocak" at `http://127.0.0.1:8090/v1`, OpenAI's shapes; `GET /health`, `GET /v1/models` (one model,
-  `Qwen4-35B-A3B-UD-IQ4_XS`, "Qwen 4 Q4XS", text only, the engine native-vulkan, the residency `warm_sleep`). In opencode it is the provider
-  `ocak` ("Ocak (local)") and the model `ocak/Qwen4-35B-A3B-UD-IQ4_XS`, with the variants `low`, `high` and `xhigh`: a subagent is started
-  with the model `ocak/Qwen4-35B-A3B-UD-IQ4_XS#high`. The server is the user's: never started, stopped or reloaded by the agent.
-- It starts slowly: the model loads for about a minute, the prompt is read for one or two minutes more (about 1000 tokens/s), then it answers
-  at about 45 tokens/s; its context is 190k tokens. It works on the user's PC and takes much of it: nothing heavyweight is run alongside it
-  (no build, no analysis of clips by the main agent) while it works.
-- What it is given: summaries of log excerpts, sorting and counting lines, a small script after an exact description; it may write code, and
-  what it wrote is read before any of it goes into the mod. It gets the text of the task, not the repository; nothing of the user's (keys,
-  tokens) and nothing from outside the work. It is told which files it may read and that it changes nothing (no git, nothing under
-  `D:\Games\GTA`, never the game). Every subagent starts with an empty context: the whole task goes into its prompt.
-- One request at a time: a second one waits and gets nothing; a call by hand (`curl`) gets `-m`. `/slots` is gone (it was llama-server's).
+- **Its first run (2026-12-25, `agent: general`, reasoning high; the session's messages by the server's API).** The task at 00:55:36 (three
+  logs, nine questions, a file). The first step took 125 s (the model loading, the prompt read); twenty quick steps of 3 to 16 s; then
+  **one step of seven minutes** before the write (the file of 96 KB on disk at 01:07:37, twelve minutes after the start); then eleven
+  minutes of reading its own file back (two steps of seven and five and a half); then, from 01:24, "the file is written (1332 lines). Here
+  is its text:" and **48,693 characters into the chat in twenty-seven minutes**, until the user interrupted (01:51). Thirty-six steps.
+  What it made was right. **The user's word:** it thinks too long, and a model must not print the file it was asked to make into the chat:
+  collect, write, say that the file is ready; perhaps reasoning low for such tasks. He stopped it himself and said to look in on it every
+  couple of minutes while it works, for now.
+- **The agent `junior`** (`C:/Users/kreux/.config/opencode/agents/junior.md`, a Markdown agent of OpenCode V2: picked up live; the server
+  lists it by `opencode-cli api get /api/agent`). The body is its system prompt, in Russian: who it is; read the task once, a plan of three
+  to six steps not printed; think briefly (two sentences before an action); one action a step; count by a command, not by eye; check the
+  task against the result; only the files and folders named in the task; results only in `C:/Users/kreux/AppData/Local/Temp/opencode/junior/`;
+  no git, installs, network, the game; a list of read-only commands; a command that failed is not repeated more than twice; "make a file":
+  one call of write, then only `wc -l` and `head -3`, and the answer in the chat of at most six lines (path, lines and bytes, two to four
+  numbers), **never the file's content**; "answer": by the task's points, a fact a line with its coordinates; nothing invented, "нет" where
+  there is nothing, "(?)" where not sure; no questions (they are seen only after the answer), the assumptions in one line at the end; stop
+  and say what is done when the work is over fifty steps or cannot go on. Frontmatter: `mode: subagent`, `model:
+  ocak/Qwen4-35B-A3B-UD-IQ4_XS#low` (the provider Ocak, "Qwen 4 Q4XS"; the variants `low`, `high`, `xhigh`), `steps: 60` (on the last step
+  the tools are taken away and it is asked to sum up). Permissions, after the base policy: everything with an underscore in the action's
+  name denied (the MCP servers, `external_directory`, Code Mode), `subagent`, `question`, `webfetch`, `websearch`, `skill` denied;
+  `external_directory` denied except `D:/Games/GTA/vodka-amd/mods/RockstarEditor/*`; `edit` denied except the junior's folder; `read`
+  denied for the keys and the configs (`~/.ssh`, `~/.aws`, `~/.config/opencode`, tokens, secrets, `.pem`...); the `grep` and `glob` tools
+  denied (their permission checks the pattern, not the path); `shell` denied by default and allowed for grep, sed, awk, sort, uniq, wc, cut,
+  tr, paste, column, nl, head, tail, cat, ls, find, file, stat, diff, comm, join, md5sum, sha256sum, echo, printf, date, cd, python; then
+  denied again for `sed -i`, `find -delete/-exec`, `sort -o`, pip, and any command naming `.ssh`, `.aws`, `id_rsa`, `id_github`,
+  `opencode.jsonc`, `token`, `secret`, `credential`, `.env`, `.pem`. What stays open: python and the redirects of the shell can write and
+  read anywhere under the home; the prompt forbids it, the rules cannot. To take the agent away: delete the file.
+- **How it is started:** `agent: junior` without a model for mechanical work (extraction, counting, tables, files); with `model:
+  ocak/Qwen4-35B-A3B-UD-IQ4_XS#high` (the user named this model) for drafts of code and analysis. One log and up to five questions a
+  task, the format given, the files named with their paths (it is to write the paths in its commands as the task has them: `D:/...`).
+- **The watch (the user's order, 2026-12-25).** At every launch a reminder automation (`tools.automation.create`: a code action every two
+  minutes that sends the main session a prompt with the junior's session id; `expires` in 45 minutes; `tools.automation.delete` when the
+  junior is done). On every reminder `python C:/Users/kreux/AppData/Local/Temp/opencode/junior_watch.py <session id>`: the server's
+  messages of the session (newest first there), the last steps with their tools and durations, and a verdict. `DUMP` (a long text in the
+  chat) or `LONG` (25 minutes): `tools.opencode.session.interrupt` at once, the file is on disk. `A STEP RUNS` more than five minutes, or
+  `STUCK` (three commands failed one after another): steer it with `tools.opencode.session.prompt` ("enough thinking, the next step";
+  the second time interrupt). Nothing of this was tried on a run yet: the first run with the agent and the watch is to come, with a
+  measurement (the time to the file, the steps, the length of the answer).
+- Where the model is: the server "ocak" at `http://127.0.0.1:8090/v1`, OpenAI's shapes; `GET /health`, `GET /v1/models` (one model,
+  `Qwen4-35B-A3B-UD-IQ4_XS`, text only, the engine native-vulkan). The server is the user's: never started, stopped or reloaded by the
+  agent. It starts slowly (the model loads for about a minute, the prompt is read for one or two more at ~1000 tokens/s, ~45 tokens/s
+  answering; the context 190k). It works on the user's PC and eats its resources: nothing heavyweight alongside it (no build, no analysis
+  of clips by the main agent), and it is not started while the user tests a build in game unless he says so. One request at a time; a call
+  by hand (`curl`) gets `-m`; `/slots` is gone (it was llama-server's).
+- It gets the text of the task, not the repository; nothing of the user's secrets (keys, tokens) and nothing from outside the work.
+  Every subagent starts with an empty context: the whole task goes into its prompt. What it answers is checked before use.
 - Before (2026-12-24) it was `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot, the model `qwen4-35b-a3b-q3`
   (`Qwen4-35B-A3B-UD-IQ3_XXS`), `--reasoning-format deepseek`: the answer came in `reasoning` and `content`.
