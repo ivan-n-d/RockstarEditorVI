@@ -1488,9 +1488,11 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             V3 is;
             Quat iq;
             transformOf(a.ptr, is, iq);
-            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s",
+            V3 upWas = rotate(q, V3{0, 0, 1}), upIs = rotate(iq, V3{0, 0, 1});  // build 85: the turn too: the up vector of the recording's matrix and of the body's as the engine left it (a lying body's is tilted 13 to 40 degrees)
+            logf("sync: tick     %.4f frame %u clip %.4f sample %u: the recording has it at %.3f %.3f %.3f; it is at %.3f %.3f %.3f; seated %d, its detail %d%s; the up of the recording %+.2f %+.2f %+.2f, of the body %+.2f %+.2f %+.2f",
                  nowSec(), pose::frameNo(), (double)t, pose::sampleOf(a.pose), (double)p.x, (double)p.y, (double)p.z, (double)is.x, (double)is.y, (double)is.z, a.seated ? 1 : 0, pose::animDetail(a.pose),
-                 a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "");
+                 a.seated ? (call<bool>(N::IS_IN_VEHICLE, handleOf(a.ptr), false, false, false) ? ", in a vehicle" : ", NOT in a vehicle") : "",
+                 (double)upWas.x, (double)upWas.y, (double)upWas.z, (double)upIs.x, (double)upIs.y, (double)upIs.z);
         }
         if (seat(a, tr, t, p)) {  // seated by the game: it animates the body there, with what it simulates on it. The vehicle is placed by the recording, frozen, and its seats do not carry the body along with that (a man who had got into a car was left where he had got in while the car drove on, 2026-12-23): so the body is placed too
             pose::clearReplay(a.pose);

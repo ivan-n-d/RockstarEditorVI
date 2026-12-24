@@ -328,6 +328,38 @@ int main() {
             }
         }
     }
+    {   // a pose of one key that does not belong about a ragdoll (the clip of 00:36, person 1, 19.300 s): in one key the arms 80 degrees out and as much
+        // back in the key after, the keys next to it the same; the key is given the middle between them
+        Clip h;
+        h.id = h.name = "selftest flash key";
+        h.duration = 1.f;
+        Track p;
+        p.player = true;
+        p.states = {{0.1f, kRagdoll, -3, 0.f, -1}, {0.9f, kIdle, -3, 0.f, -1}};
+        pose::Frame fr;
+        fr.layout.groups = {4};
+        fr.layout.bones = 4;
+        fr.bones.resize(4);
+        auto aboutZ = [](float a) { return Quat{0, 0, std::sin(a / 2), std::cos(a / 2)}; };
+        for (int i = 0; i < 30; i++) {
+            p.x.push_back({i / 30.f, {float(i), 5, 5.f}, quatFromEuler({})});
+            for (int b = 0; b < 4; b++) {
+                fr.bones[b].qs = fr.bones[b].ps = pose::kValue;
+                fr.bones[b].p = V3{0, 0, 0.02f * b};
+                fr.bones[b].q = i == 15 ? aboutZ(1.4f) : aboutZ(0.02f * i);  // the key 15 turned out; back in the key after
+            }
+            fr.bones[3].q = aboutZ(0.02f * i);  // one bone that goes on evenly: not touched
+            p.pose.add(i / 30.f, fr);
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest flash key");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].pose.times.size() == 30);
+        if (l && l->tracks.size() == 1) {
+            std::vector<pose::Bone> o;
+            CHECK(l->tracks[0].pose.read(15, o) && angle(o[1].q, aboutZ(0.3f)) < 2e-2f && angle(o[3].q, aboutZ(0.3f)) < 1e-3f && l->tracks[0].pose.read(14, o) && angle(o[1].q, aboutZ(0.28f)) < 1e-3f && l->tracks[0].pose.read(16, o) && angle(o[1].q, aboutZ(0.32f)) < 1e-3f);
+        }
+    }
     for (auto& i : listClips()) if (i.id != "selftest") {  // whatever else lies there, of any version
         auto o = loadClip(i.id);
         CHECK(o && !o->tracks.empty());

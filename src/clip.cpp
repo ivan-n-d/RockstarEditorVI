@@ -497,6 +497,65 @@ static void repairStale(Clip& c) {
     }
     if (runs) logf("the bodies that lay still after their ragdoll while the engine set them up as standing, the limbs kept those of the ragdoll, mended at the load: %u runs, %u pose keys left out, the place held where the body lay", runs, keys);
 }
+// A pose for one key that does not belong (build 85; the clip of 00:36, person 1, 19.300 s, the first key of the getting up: the arms
+// as of one standing between two keys of the lying arms, 82 degrees out and as much back in 66 ms). About the ragdolls (their state
+// keys, a second and a half each way): a bone turned 40 degrees or more since the key before, 80 percent of it or more back in the
+// key after, the keys next to it agreeing within 40 percent; and the same of a place moved 0.15 m. Such a bone in that key is given
+// the middle between its values next to it (Track::rekey). Over four clips: this one key.
+static void repairFlashKey(Clip& c) {
+    uint32_t keys = 0, bones = 0;
+    std::vector<pose::Bone> a, b, d;  // the key before, the key, the key after
+    auto turn = [](const Quat& x, const Quat& y) {
+        float n = std::sqrt((x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w) * (y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w));
+        if (!(n > 0.f)) return 0.f;
+        return (float)(2.0 * std::acos(std::min(1.0, std::abs((double)(x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w) / n))) * 57.295779513);
+    };
+    for (auto& t : c.tracks) {
+        if (t.type != 0 || t.states.empty() || t.pose.times.size() < 3) continue;
+        pose::Track& p = t.pose;
+        std::vector<std::pair<float, float>> about;  // the ragdolls: from a second and a half before their state keys to as much after their end
+        for (size_t i = 0; i < t.states.size(); i++) {
+            if (t.states[i].state != kRagdoll) continue;
+            float end = (i + 1 < t.states.size() ? t.states[i + 1].t : c.duration) + 1.5f;
+            if (about.empty() || t.states[i].t - 1.5f > about.back().second) about.emplace_back(t.states[i].t - 1.5f, end);
+            else about.back().second = std::max(about.back().second, end);
+        }
+        if (about.empty()) continue;
+        auto within = [&](float at) {
+            for (auto& w : about)
+                if (at >= w.first && at <= w.second) return true;
+            return false;
+        };
+        for (size_t s = 1; s + 1 < p.times.size(); s++) {
+            if (!within(p.times[s]) || p.seg[s] != p.seg[s - 1] || p.seg[s + 1] != p.seg[s] || p.times[s] - p.times[s - 1] > 0.1f || p.times[s + 1] - p.times[s] > 0.1f) continue;
+            if (!p.read(s - 1, a) || !p.read(s, b) || !p.read(s + 1, d) || a.size() != b.size() || a.size() != d.size()) continue;
+            std::vector<pose::Track::Change> put;
+            for (size_t k = 1; k < std::min(a.size(), (size_t)260); k++) {
+                if (a[k].qs == pose::kValue && b[k].qs == pose::kValue && d[k].qs == pose::kValue) {
+                    float out = turn(b[k].q, a[k].q);
+                    if (out >= 40.f && turn(d[k].q, b[k].q) >= 0.8f * out && turn(d[k].q, a[k].q) <= 0.4f * out) {
+                        float dot = a[k].q.x * d[k].q.x + a[k].q.y * d[k].q.y + a[k].q.z * d[k].q.z + a[k].q.w * d[k].q.w, g = dot < 0 ? -0.5f : 0.5f;
+                        pose::Track::Change ch{(uint32_t)k, false, {}};
+                        ch.v.q = normalize(Quat{a[k].q.x * 0.5f + d[k].q.x * g, a[k].q.y * 0.5f + d[k].q.y * g, a[k].q.z * 0.5f + d[k].q.z * g, a[k].q.w * 0.5f + d[k].q.w * g});
+                        put.push_back(ch);
+                    }
+                }
+                if (a[k].ps == pose::kValue && b[k].ps == pose::kValue && d[k].ps == pose::kValue) {
+                    float way = length(b[k].p - a[k].p);
+                    if (way >= 0.15f && length(d[k].p - b[k].p) >= 0.8f * way && length(d[k].p - a[k].p) <= 0.4f * way) {
+                        pose::Track::Change ch{(uint32_t)k, true, {}};
+                        ch.v.p = lerp(a[k].p, d[k].p, 0.5f);
+                        put.push_back(ch);
+                    }
+                }
+            }
+            if (put.empty() || !p.rekey(s, put)) continue;
+            keys++;
+            bones += (uint32_t)put.size();
+        }
+    }
+    if (keys) logf("the poses of one key that did not belong about the ragdolls (a limb out and back in two keys), mended at the load: %u keys, %u bones given the middle between their neighbours", keys, bones);
+}
 // A moment the engine did not animate a body that lay in the middle of a motion: out of the picture for its animation, or asleep in
 // its ragdoll. For a second or two far fewer bones have a turn of their own in the keys, and the others are "unset" there, valued
 // again after. Played as it stands, hundreds of its bones take the rest pose for that while and snap back (person 1 of the clip of
@@ -750,6 +809,7 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
     repairRebase(*c);
     repairFlash(*c);
     repairStale(*c);
+    repairFlashKey(*c);
     repairQuiet(*c);
     extendTracks(*c);
     c->objects = 0;

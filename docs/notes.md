@@ -1397,6 +1397,43 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   session), in the format asked for; the table of the dressing (question 4) is mechanical (a person "as its model has it" is counted
   with 0.00 s), so its numbers are to be read, not taken. Good for: such extractions, with the questions numbered and the format given.
 
+## Build 85 (2026-12-25): the pose of one key at the getting up; eight tickers and the count of the frames without a tick; the turn of a body in jsync
+
+- **Seen in game with build 84 (the user, 2026-12-25, the session of 02:01):** people still jerk at falls, "in the clip with two people
+  (00:36) less, it seems". The log of the session (summed up by the helper, `Temp/opencode/junior/log84_0201.txt`): 11:53 loaded with
+  HOLES 2, STALE 2 (445), QUIET 5 (2553); 00:36 with HOLES 4, QUIET 4 (729). The seat: "person 2: the recording still has its limbs
+  moving at 8.44 s: the seat waits", then "put into seat -1 of vehicle 21 at 9.04 s": the limbs did not quiet down in 0.6 s, and the limit
+  seated it. `okeys 1` with the editor closed and opened again (no new start of the game): "person 1: dressed as recorded, piece by piece
+  (5.50 s after it was made): 16 pieces put on, 16 asks for an asset, 13 of its own pieces taken off" (19.77 s before). `jcatch` found no
+  body far from its recording at the falls of persons 1, 4 and 5 (their skeletons are the recording at the tick, as before).
+- **The ends of the ragdolls in the recordings (`fallend84.py`, `spikes84.py`, `bumpflash_sim.py`).** At the end of every ragdoll the
+  origin is raised a frame before the pose follows: the root 0.4 to 0.9 m in the air for one key (00:36 three times: 0.74, 0.40, 0.48 m;
+  11:53 once, 0.82; 11.38 twice, 0.77 and 0.89). **These are held by the second branch of `repairRebase` since build 80** ("the place a
+  frame ahead of the pose"): a sim of its rule over the raw clips holds six of the seven; the seventh (person 5 of 11:53 at 37.255 s) is a
+  body truly thrown up 0.3 m for four keys. So it is not what jerks now. A rule for it was written and taken out the same hour: a sim of a
+  new rule on a raw clip is to be read against the repairs the load already makes.
+- **A pose of one key that does not belong** (`repairFlashKey`, clip.cpp, at the load, about the ragdolls): in 00:36, person 1, 19.300 s,
+  the first key of the getting up has the arms as of one standing between two keys of the lying arms (82 degrees out and as much back in
+  66 ms); the keys next to it agree. A bone turned 40 degrees or more since the key before, 80 percent of it or more back in the key
+  after, the keys next to it within 40 percent (and the same of a place moved 0.15 m), is given the middle between its neighbours. In the
+  clips: 00:36 one key (two bones), 11:53 one key (three bones). The self test grows by "selftest flash key".
+- **The turn of a lying body was never measured.** In a ragdoll the entity's matrix is tilted: its up vector 13 degrees from the vertical
+  in 00:36 (18.5 to 19.0 s), 41 in 11:53 (person 1, 20.5 s), 18 in person 5 (38.0 s). `jcatch` and `jsync` compare places only. Whether
+  the engine lets a stand-in on foot keep a tilt is not known; if it does not, a lying stand-in is drawn turned by the tilt, and a body
+  in a fall turns with it. **Build 85: jsync's tick line prints the up vector of the recording's matrix and of the body's as the engine left
+  it** ("the up of the recording ... of the body ..."). `jsync 10 1` in 00:36 from 17.5 s tells it.
+- **The frames without a tick (4 to 9 of 150 in three sessions).** The tick hung on three natives (PLAYER_PED_ID, GET_GAME_TIMER,
+  GET_FRAME_TIME); in 27 frames of 141 GET_GAME_TIMER came first, and in some none of the three was called all frame. **Build 85: eight
+  tickers** (+ GET_FRAME_COUNT, GET_PLAYER_PED, IS_PLAYER_PLAYING, DOES_ENTITY_EXIST; the mod's own calls of them go to the originals), and
+  the rate line counts what began the frames and **the frames without a tick** (how many, in how many runs, the longest run), the ticks
+  that came 45 ms or more after the one before, and what a tick costs. Only while the editor is open or a recording goes on. If frames
+  without a tick remain with eight tickers, the game's scripts do not run in them, and the tick wants a place of its own in the engine.
+- **The helper's first run as the agent `junior`** (reasoning low, the system prompt, 60 steps; watched: a reminder every two minutes, the
+  watch script): one log, six questions. Begun 02:16:53, the file on disk at 02:20:47, done at 02:21:00: **four minutes, seven steps, the
+  answer 488 characters in five lines** (the run before: fifty-five minutes, thirty-six steps, 48,693 characters). It wrote the file by a
+  python command into its folder, not by write. One fault of reading: the column "turned" of its table has the number of the bone where
+  the line says "bone N turned X degrees". A task is to say what a column is when the line has two numbers of one name.
+
 ## The helper: a junior agent, a local model (the user's word, 2026-12-24; the standing order and the watch of 2026-12-25)
 
 - **The standing order (the user, 2026-12-25): routine, simple and middle tasks are given to the junior agent, so that the main agent's tokens
@@ -1419,15 +1456,9 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   there is nothing, "(?)" where not sure; no questions (they are seen only after the answer), the assumptions in one line at the end; stop
   and say what is done when the work is over fifty steps or cannot go on. Frontmatter: `mode: subagent`, `model:
   ocak/Qwen4-35B-A3B-UD-IQ4_XS#low` (the provider Ocak, "Qwen 4 Q4XS"; the variants `low`, `high`, `xhigh`), `steps: 60` (on the last step
-  the tools are taken away and it is asked to sum up). Permissions, after the base policy: everything with an underscore in the action's
-  name denied (the MCP servers, `external_directory`, Code Mode), `subagent`, `question`, `webfetch`, `websearch`, `skill` denied;
-  `external_directory` denied except `D:/Games/GTA/vodka-amd/mods/RockstarEditor/*`; `edit` denied except the junior's folder; `read`
-  denied for the keys and the configs (`~/.ssh`, `~/.aws`, `~/.config/opencode`, tokens, secrets, `.pem`...); the `grep` and `glob` tools
-  denied (their permission checks the pattern, not the path); `shell` denied by default and allowed for grep, sed, awk, sort, uniq, wc, cut,
-  tr, paste, column, nl, head, tail, cat, ls, find, file, stat, diff, comm, join, md5sum, sha256sum, echo, printf, date, cd, python; then
-  denied again for `sed -i`, `find -delete/-exec`, `sort -o`, pip, and any command naming `.ssh`, `.aws`, `id_rsa`, `id_github`,
-  `opencode.jsonc`, `token`, `secret`, `credential`, `.env`, `.pem`. What stays open: python and the redirects of the shell can write and
-  read anywhere under the home; the prompt forbids it, the rules cannot. To take the agent away: delete the file.
+  the tools are taken away and it is asked to sum up). **No permissions of its own** (the first version, 2026-12-25 02:00, choked it: a list of read-only commands and closed folders; the user looked
+  at it and said the agent is local and is to have every right, they may be of use; that file lies beside as `junior.md.bak-permissions`):
+  the base policy of OpenCode and the user's own rules; the rules of the body are rules of the prompt. To take the agent away: delete the file.
 - **How it is started:** `agent: junior` without a model for mechanical work (extraction, counting, tables, files); with `model:
   ocak/Qwen4-35B-A3B-UD-IQ4_XS#high` (the user named this model) for drafts of code and analysis. One log and up to five questions a
   task, the format given, the files named with their paths (it is to write the paths in its commands as the task has them: `D:/...`).
@@ -1437,8 +1468,8 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   messages of the session (newest first there), the last steps with their tools and durations, and a verdict. `DUMP` (a long text in the
   chat) or `LONG` (25 minutes): `tools.opencode.session.interrupt` at once, the file is on disk. `A STEP RUNS` more than five minutes, or
   `STUCK` (three commands failed one after another): steer it with `tools.opencode.session.prompt` ("enough thinking, the next step";
-  the second time interrupt). Nothing of this was tried on a run yet: the first run with the agent and the watch is to come, with a
-  measurement (the time to the file, the steps, the length of the answer).
+  the second time interrupt). Tried on 2026-12-25 (the first run as the agent): two reminders came, both found it going on (a step of 0.3 minutes
+  at the second); nothing to steer, nothing to interrupt; the automation deleted when it was done.
 - Where the model is: the server "ocak" at `http://127.0.0.1:8090/v1`, OpenAI's shapes; `GET /health`, `GET /v1/models` (one model,
   `Qwen4-35B-A3B-UD-IQ4_XS`, text only, the engine native-vulkan). The server is the user's: never started, stopped or reloaded by the
   agent. It starts slowly (the model loads for about a minute, the prompt is read for one or two more at ~1000 tokens/s, ~45 tokens/s

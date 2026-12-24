@@ -396,9 +396,17 @@ std::string lastShot() { return g_lastShot; }
 namespace ed { void devTick(); }
 
 // ---- the tick: the game's scripts call PLAYER_PED_ID every frame, nearly always; the other two stand in when none does ----------------------------------------------
-static game::Handler g_orig[3];
-constexpr uint64_t kTickers[3] = {N::PLAYER_PED_ID, N::GET_GAME_TIMER, N::GET_FRAME_TIME};
-static int g_firstBy[3];  // tests: which of them began the frames
+static constexpr int kTickersN = 8;  // build 85: the three of before, and five more that the game's scripts ask every frame (the first of them to be called in a frame begins the tick)
+static game::Handler g_orig[kTickersN];
+constexpr uint64_t kTickers[kTickersN] = {N::PLAYER_PED_ID, N::GET_GAME_TIMER, N::GET_FRAME_TIME, N::GET_FRAME_COUNT, N::GET_PLAYER_PED, N::IS_PLAYER_PLAYING, N::DOES_ENTITY_EXIST, N::IS_ENTITY_DEAD};
+constexpr const char* const kTickerNames[kTickersN] = {"PLAYER_PED_ID", "GET_GAME_TIMER", "GET_FRAME_TIME", "GET_FRAME_COUNT", "GET_PLAYER_PED", "IS_PLAYER_PLAYING", "DOES_ENTITY_EXIST", "IS_ENTITY_DEAD"};
+static int g_firstBy[kTickersN];  // tests: which of them began the frames
+// Frames without a tick (4 to 9 of 150 in the logs of build 83): in such a frame the clip stands still, in the next it makes two steps,
+// which tells in every quick motion (the falls, the getting into a car)
+static uint32_t g_noTick = 0, g_noTickRuns = 0, g_noTickMost = 0, g_lastTickFrame = 0, g_slow = 0;
+static double g_slowMost = 0, g_tickMs = 0;
+static uint32_t g_tickN = 0;
+static std::atomic<bool> g_count{false};  // the frames without a tick are counted while the editor is open or a recording goes on
 static std::atomic<bool> g_in{false};
 
 static void runTick() {
@@ -407,6 +415,7 @@ static void runTick() {
     float dt = last ? (float)std::min(now - last, 0.25) : 0.016f;
     last = now;
     Lock l(g_lock);
+    g_count.store(ed::s.open || rec::active(), std::memory_order_relaxed);
     if (g_cfg.devCommands) {  // how often this runs
         static double at;
         static int n;
@@ -415,9 +424,18 @@ static void runTick() {
         n++;
         if (now - at > 5) {
             uint32_t f = game::call<uint32_t>(N::GET_FRAME_COUNT);
+            std::string by;
+            for (int i = 0; i < kTickersN; i++) {
+                if (g_firstBy[i]) by += (by.empty() ? "" : ", ") + std::string(kTickerNames[i]) + " " + std::to_string(g_firstBy[i]);
+                g_firstBy[i] = 0;
+            }
             logf("rate: %u game frames, %d ticks, %llu presents in %.1f s; %s", f - f0, n, render::presents - p0, now - at, scene::spent(n).c_str());
-            logf("rate by: %d %d %d", g_firstBy[0], g_firstBy[1], g_firstBy[2]);
-            for (int& i : g_firstBy) i = 0;
+            logf("rate by: %s; frames without a tick: %u in %u runs (the longest run %u); ticks that came %.0f ms or more after the one before: %u (the longest %.0f ms); a tick takes %.2f ms on the average",
+                 by.empty() ? "none" : by.c_str(), g_noTick, g_noTickRuns, g_noTickMost, 45.0, g_slow, g_slowMost, g_tickN ? g_tickMs / g_tickN : 0.0);
+            g_noTick = g_noTickRuns = g_noTickMost = g_slow = 0;
+            g_slowMost = 0;
+            g_tickMs = 0;
+            g_tickN = 0;
             at = now; n = 0; f0 = f; p0 = render::presents;
         }
     }
@@ -427,6 +445,13 @@ static void runTick() {
     diag::tick();
     rec::tick();
     ed::tick(dt);
+    double ms = (nowSec() - now) * 1000.0;
+    g_tickMs += ms;
+    g_tickN++;
+    if (dt > 0.045) {
+        g_slow++;
+        g_slowMost = std::max(g_slowMost, dt * 1000.0);
+    }
 }
 static void tickGuarded() {
     static int faults;
@@ -455,6 +480,13 @@ static void onCall(int by) {
     bool first = f != frame;
     if (first) {
         g_firstBy[by]++;
+        if (g_lastTickFrame && f > g_lastTickFrame + 1 && g_count.load(std::memory_order_relaxed)) {  // the frames since the tick before, when none of the tickers was called (counted while the editor or a recording is on: g_count)
+            uint32_t gap = f - g_lastTickFrame - 1;
+            g_noTick += gap;
+            g_noTickRuns++;
+            g_noTickMost = std::max(g_noTickMost, gap);
+        }
+        g_lastTickFrame = f;
         frame = f;
         if (++frames > WINDOW) {
             if (g_dropOwner.exchange(false)) seen.erase(owner);
@@ -494,13 +526,13 @@ static DWORD WINAPI startThread(void*) {
     if (game::known) pose::install();
     if (game::known) fx::install();
     if (game::known) ptx::install();
-    void* const hooks[3] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>};
-    for (int i = 0; i < 3; i++) {
+    void* const hooks[kTickersN] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>, (void*)&hkTicker<3>, (void*)&hkTicker<4>, (void*)&hkTicker<5>, (void*)&hkTicker<6>, (void*)&hkTicker<7>};
+    for (int i = 0; i < kTickersN; i++) {
         void* h = game::nativeHandler(kTickers[i]);
-        if (!h) continue;
+        if (!h) { logf("tick hook %d (%s): not in this build", i + 1, kTickerNames[i]); continue; }
         MH_STATUS s = MH_CreateHook(h, hooks[i], (void**)&g_orig[i]);
         if (s == MH_OK) { game::replaceNative(kTickers[i], (void*)g_orig[i]); s = MH_EnableHook(h); }
-        logf("tick hook %d: %s", i + 1, MH_StatusToString(s));
+        logf("tick hook %d (%s): %s", i + 1, kTickerNames[i], MH_StatusToString(s));
     }
     notify("Rockstar Editor VI ready");
     return 0;
