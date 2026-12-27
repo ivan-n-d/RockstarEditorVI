@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 87";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 89";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -92,7 +92,7 @@ struct Config {
     float traceSeconds = 3;        // the dev command "ptrace": how long    float traceSeconds = 3;        // the dev command "ptrace": how long
     bool keepVisible = true;        // the people recorded and the people on stage are stamped "seen this frame" every tick, as Redemption Editor's "animate as if visible": the engine keeps their garments on their skeleton and animates them every frame
     bool actorNoIdle = true;         // the people of a clip play no animation of their own (SET_PED_CAN_PLAY_AMBIENT_ANIMS and ..._BASE_ANIMS off): their own idle was what the cloth and the hair followed, "another body", while the mod posed the skeleton
-    float lift = 0;                 // the dev command "lift": the recorded pose of every person raised by so many metres (the root bone): the test of which buffers carry the pose the mod writes
+    float lift = 0;                 // the dev command "lift": the recorded pose of every person raised by so many metres (the root bone). 0: the default 3 cm, so the feet of a standing or walking body do not sink into the ground (p.4, 2026-12-27)
     bool actorInert = true;          // the brains of the people on stage are stopped: their tasks cleared as they are taken, and at once when one of them begins to walk, run, shoot or fight (a woman the player had beaten in the clip shot at him in the editor, 2026-12-23)
     bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
     bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)

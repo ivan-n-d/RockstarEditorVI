@@ -28,7 +28,7 @@ struct Actor {
     V3 p0;  // where an adopted one was
     Quat q0;
     V3 last;
-    Quat lastQ;                          // the turn the mod set it with at `last` (the test "tilt")
+    Quat lastQ;                          // the turn the engine left it with at the tick before (the test "tilt": only the first tick has no comparison)
     bool lastQSet = false;
     double lastAt = 0;                  // when it was placed at last
     bool here = false;                  // in the picture
@@ -65,6 +65,7 @@ struct Actor {
     bool seatHas = false;
     float seatSaid3 = -1.f;             // the key last said of as one it left its seat in
     float seatSaid4 = -1.f;             // the key last said of as one whose seat waits for its limbs
+    bool justWarped = false;             // warped out of a seat this tick: the next setTransform is a warp, not the smooth path (the seat's place still reads for one tick)
     bool jerk = false;                  // jjerk looks at this body
     struct Tick { float t = 0, e[3] = {}, dp = 0, dq = 0, ro = 0; uint32_t pb = 0; };  // jcatch: what a tick found
     Tick tick[16] = {};
@@ -301,15 +302,31 @@ int skeletonLook(int track) {
 // The dev command "jsync": the timeline of one body for that long: every tick of the mod (the clip time, the place), every pose
 // job of it and every time the engine asks where its bones are (the sample of the recording each read, the engine's frame number),
 // by the wall clock: in which order the engine asks, poses and draws, and whether what poses a body and what places it read
-// one and the same sample. The stand-in on foot nearest the camera that replays, or that track's.
+// one and the same sample. The stand-in on foot nearest the camera that replays, or that track's. The track number is the
+// one the editor shows ("Person 28", "Vehicle 3", "Player"): the count of tracks of the same kind, not the index of the
+// tracks array. The index a track of another kind was recorded at is not what the editor shows, so a number taken from
+// the editor must be turned into the index here (build 88: `jsync 10 28` on the deputy of 05:01 answered "no such body on
+// stage" twice, because the count of people is not the index of the track).
+static int displayToIndex(int display) {
+    if (display < 1 || !g_clip) return -1;
+    int n = 0;
+    for (int i = 0; i < (int)g_clip->tracks.size(); i++) {
+        const Track& tr = g_clip->tracks[i];
+        if (tr.player) continue;
+        if (tr.type == 0 && ++n == display) return i;  // the people, in the order the editor lists them
+    }
+    return -1;
+}
 int syncStart(double seconds, int track) {
     float best = 1e9f;
     V3 cam = cameraPos();
     Actor* chosen = nullptr;
+    int want = track >= 0 ? displayToIndex(track) : -1;
+    if (track >= 0 && want < 0) { logf("jsync: no Person %d in this clip", track); return -1; }
     for (auto& a : g_actors) {
         if (!a.ptr || a.pool != Pool::Ped) continue;
         const Track& tr = g_clip->tracks[a.track];
-        if (track < 0 ? (tr.player || a.seated || a.pose < 0 || !pose::replaying(a.pose)) : a.track != track) continue;
+        if (want < 0 ? (tr.player || a.seated || a.pose < 0 || !pose::replaying(a.pose)) : a.track != want) continue;
         V3 at;
         Quat q;
         transformOf(a.ptr, at, q);
@@ -479,7 +496,7 @@ static void let(Actor& a) {
     bool open = false;  // a door the replay left open: shut again before the vehicle is given back
     for (int i = 0; i < 8; i++) open |= a.doorSet[i] && a.doorCmd[i] >= 0.02f;
     for (bool& d : a.doorSet) d = false;
-    if (a.handNow && !a.spawned && alive(a)) { Ent h = handleOf(a.ptr); if (h) call(N::SET_CURRENT_PED_WEAPON, h, kUnarmed, true, 0, 0, 0, 0); }  // what it was given in hand: away again
+    if (a.handNow && alive(a)) { Ent h = handleOf(a.ptr); if (h) call(N::SET_CURRENT_PED_WEAPON, h, kUnarmed, true, 0, 0, 0, 0); }  // what it was given in hand: away again (spawned ones are deleted below, but the weapon is put away first, so the next viewing starts empty)
     a.handNow = 0;
     pose::release(a.pose);
     a.pose = -1;
@@ -602,7 +619,7 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
             if (o.track == k->vehicle) { v = &o; break; }
     Ent vh = v && v->ptr && v->dressed ? handleOf(v->ptr) : Ent{};
     if (!want || !vh) {
-        if (a.seated) { call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; a.seatTries = 0; a.seatSaid2 = -1.f; a.seatHas = false; }
+        if (a.seated) { a.justWarped = true; call(N::WARP_PED_OUT_OF_VEHICLE, h); a.seated = false; a.seatTries = 0; a.seatSaid2 = -1.f; a.seatHas = false; }
         return false;
     }
     if (a.seated) {
@@ -615,6 +632,13 @@ static bool seat(Actor& a, const Track& tr, float t, const V3& p) {
             if (a.seatHas && g_clip->tracks[k->vehicle].at(t, w, z)) {
                 there = rotate(conj(z), p - w);
                 if (length(there - a.seatLocal) > 0.35f) {
+                    // Getting out: the warp out of the seat is a teleport, and the next tick's setTransform is a
+                    // warp too only when the body is more than 5 m from its last place. A body that steps out
+                    // within 0.35 m of the seat is put by the smooth path, so the frame after the warp still
+                    // reads the seat's place and the body draws one tick back: a micro-jerk at the end of the
+                    // exit (00:36, 00:17.25). Remembering the warp makes the next tick warp as well, so
+                    // the first tick on foot is put at the recording's place, not interpolated from the seat.
+                    a.justWarped = true;
                     call(N::WARP_PED_OUT_OF_VEHICLE, h);
                     a.seated = false;
                     a.seatTries = 0;
@@ -1121,9 +1145,17 @@ static void keepHands(Actor& a, const Track& tr, float t) {
     Ent h = handleOf(a.ptr);
     if (!h) return;
     uint32_t key = k->key;
-    for (int i = 0; i < a.refusedN; i++)
-        if (a.refused[i] == key) return;  // the game would not give it: every asking again was a task that never ended (2026-12-23)
-    if (key == a.handNow) {  // the game puts a weapon away at times (a body seated, moved, dressed anew): back in its hand
+    if (!key || key == kUnarmed) {  // nothing in its hand: put away what the previous viewing left in it (p.3.2, 2026-12-27)
+        if (a.handNow && a.handNow != key) {
+            call(N::SET_CURRENT_PED_WEAPON, h, a.handBase && a.handBase != kUnarmed ? a.handBase : kUnarmed, true, 0, 0, 0, 0);
+            a.handNow = key;
+        }
+        return;
+    }
+    // The weapon is already in its hand: the game may put it away (a body seated, moved, dressed anew), so it is put
+    // back, but only for a body that was there already (a stand-in made for the clip gets it once, below). On the
+    // second viewing the stand-in already holds it, so this rearm is the only thing that must not be skipped.
+    if (key == a.handNow) {
         if (!a.spawned && key && g_tick % 15 == 0) {
             uint64_t out[2] = {};
             call<bool>(N::CURRENT_PED_WEAPON, h, (void*)out, 0, false);
@@ -1135,12 +1167,9 @@ static void keepHands(Actor& a, const Track& tr, float t) {
         }
         return;
     }
+    for (int i = 0; i < a.refusedN; i++)
+        if (a.refused[i] == key) return;  // the game would not give it: every asking again was a task that never ended (2026-12-23)
     if (a.giveId) return;
-    if (!key || key == kUnarmed || key == a.handBase) {  // nothing in its hand any more
-        if (a.handNow) call(N::SET_CURRENT_PED_WEAPON, h, a.handBase && a.handBase != kUnarmed ? a.handBase : kUnarmed, true, 0, 0, 0, 0);
-        a.handNow = key;
-        return;
-    }
     bool has = false;
     for (int i = 0; i < a.gotN; i++) has |= a.got[i] == key;
     if (!has && !a.spawned) has = call<bool>(N::HAS_PED_GOT_WEAPON, h, key, 0, 0);
@@ -1472,21 +1501,24 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         bool look = a.pool == Pool::Ped && !tr.player && !a.seated && a.pose >= 0 && a.lastAt > 0 && pose::replaying(a.pose) && nowSec() < g_catchUntil.load(std::memory_order_relaxed) && length(p - cam.pos) < 35.f;  // jcatch
         V3 was = {}, put = a.last;
         if (look) { Quat wq; transformOf(a.ptr, was, wq); }  // where the engine left it since the tick before
-        // The test "tilt" (build 87): the engine keeps a stand-in on foot upright (jsync, 00:36: the recording's up 22 degrees off the vertical, the body's 0.00),
+    // The test "tilt" (build 87): the engine keeps a stand-in on foot upright (jsync, 00:36: the recording's up 22 degrees off the vertical, the body's 0.00),
         // and the pose recorded in a tilted matrix is drawn turned by the tilt: a body in a fall lies and turns wrong. The turn the engine
-        // took off the matrix since the tick before (the body's turn now against the one the mod set then) is given to the pose's bones
-        // that hang off the entity, so that the body is drawn as the recording had it. Of a body seated by the game nothing is taken.
+        // took off the matrix is given to the pose's bones that hang off the entity, so that the body is drawn as the recording had it. Of a body seated by the game nothing is taken.
+        // The turn is absolute, not the change since the tick before: q is what the recording has the body at, and iq what the engine left
+        // it at, so the turn the engine took off is q against iq, however long the body has been tilted. The change since the tick before
+        // was only the fall's start, and once the body lay still it said nothing (jsync 00:36, clip 17 to 20: the up of the recording 22
+        // degrees off, the turn given 0.115, then 0.000 the next tick).
         Quat tilt;
         bool tilted = false;
         if (g_cfg.tiltFix && a.pool == Pool::Ped && !tr.player && !a.seated && here) {
             V3 at;
             Quat iq;
             transformOf(a.ptr, at, iq);
-            if (!a.lastQSet) { a.lastQ = q; a.lastQSet = true; }  // the first tick: only remembered, nothing to compare with yet
+            if (!a.lastQSet) { a.lastQ = iq; a.lastQSet = true; }  // the first tick: only remembered, nothing to compare with yet
             else {
-                tilt = mul(conj(iq), a.lastQ);
+                tilt = mul(conj(iq), q);
                 tilted = !(std::abs(tilt.x) < 2e-4f && std::abs(tilt.y) < 2e-4f && std::abs(tilt.z) < 2e-4f);
-                a.lastQ = q;
+                a.lastQ = iq;
             }
         }
         bool jerk = a.jerk && pose::jerkOn();  // jjerk: the body looked at, a line a tick
@@ -1569,16 +1601,30 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         bool carrying = tr.type == 1 && nowSec() - a.carrying < 0.5;  // somebody sits in it by the game's own seating
         float went = length(p - a.last);
-        if (carrying && went > 0.0005f) {  // placed by the game's own command, which carries a seated body along, be the step ever so small. The matrix setter does not: the body was left where it had got in, 11 and 29 m behind (2026-12-23)
+        // A vehicle is placed both ways: the matrix setter sets its turn (the native below takes no turn), and the game's own
+        // command sets its place, which carries what is seated in it along (the matrix setter left a seated body where it got in,
+        // 11 and 29 m behind, 2026-12-23). The native goes every tick a vehicle moves, not only while somebody is seated: a
+        // frozen car set only by the matrix setter slides, does not turn, and sinks into the textures (the user, 2026-12-27,
+        // p.3.10). People keep the matrix setter alone, every tick as before.
+        bool place = g_cfg.actorPlace && (tr.type != 1 || carrying || settle || g_cfg.actorWarp || went > 0.0005f);
+        if (place) {
+            bool warp = settle || g_cfg.actorWarp || went > 5.f || a.justWarped;  // a warp out of a seat: the first tick on foot is put at once, not interpolated from the seat's place
+            a.justWarped = false;
+            setTransform(a.ptr, p, q, warp);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
             Ent vh = handleOf(a.ptr);
-            if (vh) {
+            if (vh && tr.type == 1 && (carrying || settle || went > 0.0005f)) {
                 call(N::ENTITY_COORDS_NO_OFFSET, vh, p, true, true, true, 0.f);
                 if (g_cfg.diagnostics && ++a.carried == 1) logf("vehicle %d: placed by the game's own command from now on, somebody seated in it", a.track);
             }
-        } else if (!carrying || settle || g_cfg.actorWarp || went > 5.f)  // and while it stands still with somebody in it, not set anew each tick: the matrix setter set on a car each tick made the body in its seat jerk until the car moved (the user, 2026-12-24)
-            if (g_cfg.actorPlace) setTransform(a.ptr, p, q, settle || g_cfg.actorWarp || went > 5.f);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
+        }
         if (jerk) logf("jerk:   placed by the mod at %.4f%s", nowSec(), (settle || g_cfg.actorWarp || length(p - a.last) > 5.f) ? " (a warp)" : "");
-        if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
+        // A vehicle's physics is told its velocity every tick it moves, not only when the experiment is on: a frozen car set
+        // without one slides, does not turn, and sinks into the textures. People keep the experiment (hair, cloth), vehicles do not.
+        if (tr.type == 1 && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
+            float dt = (float)std::max(0.001, nowSec() - a.lastAt);
+            V3 v = (p - a.last) * (1.f / dt);
+            if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
+        } else if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
             float dt = (float)std::max(0.001, nowSec() - a.lastAt);
             V3 v = (p - a.last) * (1.f / dt);
             if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
