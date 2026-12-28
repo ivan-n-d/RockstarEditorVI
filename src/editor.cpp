@@ -329,6 +329,7 @@ static void command(const std::string& line) {
     else if (c == "acollide") { int on = 1; i >> on; g_cfg.actorCollision = on != 0; scene::rehold(); }
     else if (c == "awarp") { int on = 1; i >> on; g_cfg.actorWarp = on != 0; scene::rehold(); }
     else if (c == "avel") { int on = 1; i >> on; g_cfg.actorVelocity = on != 0; logf("the actors' velocity told to the physics: %d (goes with afreeze 0)", on); }
+    else if (c == "aloose") { int on = 1; i >> on; g_cfg.actorLoose = on != 0; scene::rehold(); logf("bodies the recording has down let go of the freeze, gravity off: %d", (int)g_cfg.actorLoose); }
     else if (c == "frozen") { int on = 1; i >> on; g_cfg.frozenWorld = on != 0; logf("the world while a clip plays: %s", on ? "creeps (time at a thousandth)" : "runs at the clip's speed"); }
     else if (c == "info") {
         V3 p;

@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 89";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 90";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -96,6 +96,7 @@ struct Config {
     bool actorInert = true;          // the brains of the people on stage are stopped: their tasks cleared as they are taken, and at once when one of them begins to walk, run, shoot or fight (a woman the player had beaten in the clip shot at him in the editor, 2026-12-23)
     bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
     bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)
+    bool actorLoose = false;         // the test "aloose" (tasks.md 19, items 15/18, from Vice Editor's makeActor): a body the recording has down - in ragdoll, dead or lying - is let go of the freeze and its gravity turned off, so the engine does not hold it upright and lift it (jsync build 89: a frozen lying body floated 0.6 m and shook 0.29 m tick to tick). Everyone else stays frozen. Off by default; "aloose 1" while a clip is looked at; where the gravity native is not bound nothing changes
     bool actorTasks = false;        // ... and their tasks are not cleared and their events not blocked (as there)
     bool actorInvincible = true;    // ... and they are invincible
     bool sweepAll = true;          // the sweep takes every vehicle and person of the street within its reach, whatever kind of population they name (only the clip's, the player's and what he sits in stay)

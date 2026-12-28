@@ -133,6 +133,7 @@ template <class F> static void fields(F f) {
     f("playback", "actor_collision", g_cfg.actorCollision);
     f("playback", "actor_warp", g_cfg.actorWarp);
     f("playback", "actor_velocity", g_cfg.actorVelocity);
+    f("playback", "actor_loose", g_cfg.actorLoose);
     f("playback", "actor_lod_hold", g_cfg.actorLodHold);
     f("playback", "lod_hook", g_cfg.lodHook);
     f("playback", "lod_after", g_cfg.lodAfter);

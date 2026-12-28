@@ -66,6 +66,7 @@ struct Actor {
     float seatSaid3 = -1.f;             // the key last said of as one it left its seat in
     float seatSaid4 = -1.f;             // the key last said of as one whose seat waits for its limbs
     bool justWarped = false;             // warped out of a seat this tick: the next setTransform is a warp, not the smooth path (the seat's place still reads for one tick)
+    bool looseHold = false;              // let go of the freeze and gravity off because the recording has it down (actorLoose, tasks.md 19): the engine does not hold an unfrozen body upright
     bool jerk = false;                  // jjerk looks at this body
     struct Tick { float t = 0, e[3] = {}, dp = 0, dq = 0, ro = 0; uint32_t pb = 0; };  // jcatch: what a tick found
     Tick tick[16] = {};
@@ -163,7 +164,7 @@ static void held(Ent h) {
 void rehold() {
     int n = 0;
     for (auto& a : g_actors)
-        if (alive(a)) { held(handleOf(a.ptr)); n++; }
+        if (alive(a)) { held(handleOf(a.ptr)); a.looseHold = false; n++; }  // re-held frozen: a body the recording has down is let go again tick by tick (actorLoose)
     logf("the actors are held now by: frozen %d, collision %d, each frame a warp %d, ragdoll allowed %d, tasks their own %d, invincible %d (%d actors told)", (int)g_cfg.actorFreeze, (int)g_cfg.actorCollision, (int)g_cfg.actorWarp,
          (int)g_cfg.actorRagdoll, (int)g_cfg.actorTasks, (int)g_cfg.actorInvincible, n);
 }
@@ -476,6 +477,7 @@ static void hold(Actor& a) {  // the game's own hands off
     }
     call(N::SET_ENTITY_INVINCIBLE, h, g_cfg.actorInvincible);
     held(h);  // frozen and without collision, as it always was, unless the experiments of actor_freeze and actor_collision say else
+    a.looseHold = false;  // the hold starts frozen: a body the recording has down is let go of it tick by tick (actorLoose)
     call(N::SET_ENTITY_VISIBLE, h, true);
     if (g_cfg.vehicleLod > 0 && a.pool == Pool::Vehicle) call(N::VEHICLE_LOD, h, g_cfg.vehicleLod);  // an experiment: the vehicle in full detail from farther
     if (g_cfg.actorLod > 0) call(N::SET_ENTITY_LOD_DIST, h, g_cfg.actorLod);  // an experiment: drawn in full detail from farther (faces, weapons in hands), as Redemption Editor keeps its puppets at theirs
@@ -490,7 +492,7 @@ static void loose(Ent h, bool ped) {
     call(N::SET_ENTITY_COLLISION, h, true, false, false);
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_INVINCIBLE, h, false);
-    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); }
+    if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); if (nativeHandler(N::SET_ENTITY_HAS_GRAVITY)) call(N::SET_ENTITY_HAS_GRAVITY, h, true); }  // gravity back on for one the recording had down (actorLoose): left off, it would not come down in the world again
 }
 static void let(Actor& a) {
     bool open = false;  // a door the replay left open: shut again before the vehicle is given back
@@ -503,6 +505,7 @@ static void let(Actor& a) {
     if (alive(a)) lod::release(a.ptr, a.lod); else a.lod = {};  // the engine's own detail goes back on it
     if (a.seated && alive(a)) call(N::WARP_PED_OUT_OF_VEHICLE, handleOf(a.ptr));  // out of a seat before its vehicle goes
     a.seated = false;
+    a.looseHold = false;  // the hold goes with the actor: gravity is back on in loose() below, where the body is let go
     releaseModel(a.req);
     a.req = 0;
     if (a.birth) dropSpawn(a.birth);
@@ -1598,6 +1601,30 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             a.last = p;
             a.lastAt = nowSec();
             continue;
+        }
+        // tasks.md 19 (items 15/18, from Vice Editor's makeActor): the engine keeps a frozen stand-in upright and lifts its root -
+        // a body the recording has lying is drawn floating above the ground and shaking (jsync build 89, person 41: +0.6 m, and 0.29 m
+        // tick to tick, through the whole fall). One that is not frozen and has no gravity stays where the recording puts it. Only for
+        // bodies the recording has down - in ragdoll, dead, or lying (up more than 60 degrees off the vertical): everyone else stays frozen.
+        if (g_cfg.actorLoose && a.pool == Pool::Ped && !tr.player && !a.seated) {
+            const StateKey* stt = tr.stateAt(t);
+            bool down = (stt && (stt->state == kRagdoll || stt->state == kDead)) || rotate(q, V3{0, 0, 1}).z < 0.5f;
+            if (down != a.looseHold) {
+                Ent h = handleOf(a.ptr);
+                if (h && (!down || nativeHandler(N::SET_ENTITY_HAS_GRAVITY))) {  // down: only let go where gravity can be turned off, else it would sag between placements
+                    if (down) {
+                        call(N::FREEZE_ENTITY, h, false);
+                        call(N::SET_ENTITY_HAS_GRAVITY, h, false);
+                        a.looseHold = true;
+                        if (g_cfg.diagnostics) logf("person %d: the recording has it down at %.2f s (state %d): unfrozen, gravity off - the engine held a frozen one upright and lifted it (tasks.md 19)", a.track, (double)t, stt ? (int)stt->state : -1);
+                    } else {
+                        call(N::FREEZE_ENTITY, h, true);
+                        call(N::SET_ENTITY_HAS_GRAVITY, h, true);
+                        a.looseHold = false;
+                        if (g_cfg.diagnostics) logf("person %d: up again at %.2f s: frozen and gravity on", a.track, (double)t);
+                    }
+                }
+            }
         }
         bool carrying = tr.type == 1 && nowSec() - a.carrying < 0.5;  // somebody sits in it by the game's own seating
         float went = length(p - a.last);
