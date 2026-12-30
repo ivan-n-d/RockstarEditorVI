@@ -105,6 +105,7 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     SET_ENTITY_VISIBLE = 0x37B27ED0E86B4B03, IS_ENTITY_VISIBLE = 0x805BFB3500369134, SET_ENTITY_ALPHA = 0xE2618458F20896D4,
     SET_ENTITY_COLLISION = 0xF6BAC47309907DF6, FREEZE_ENTITY = 0x294E68AB82610485, SET_ENTITY_INVINCIBLE = 0x3BD903475A3C78C9,
     SET_ENTITY_HAS_GRAVITY = 0x5EF7C058F31248D7,  // Vice Editor's gravity (tasks.md 19, items 15/18): off, a body is not pulled down and the engine does not hold a frozen stand-in upright and lift it
+    SET_ENTITY_COMPLETELY_DISABLE_COLLISION = 0xB7EC78A51FA7F137,  // Vice Editor's makeActor (replay.cpp:593): (e, FALSE, TRUE) takes the body out of the physics scene for good, (e, TRUE, TRUE) puts it back (their physicsBack, replay.cpp:611). Never on the player — build 76: his ground did not come back after the editor with the weak native alone
     AS_MISSION_ENTITY = 0xF7D1A79123E63D77, NO_LONGER_NEEDED = 0xE9D4698BB68E2D07,
     ENTITY_EXISTS = 0xD1F0E9882BD42914, DELETE_PED = 0x066C9A3A33F10EBF, DELETE_VEHICLE = 0x73B58F071DF56F62,
     CLEAR_TASKS_NOW = 0x834CDF67555CB075, BLOCK_EVENTS = 0x9268240B607556B2,

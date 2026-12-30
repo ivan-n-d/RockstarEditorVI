@@ -1568,3 +1568,37 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   Settings has a Vehicle LOD Multiplier control, and the probe logs a heartbeat every 15 s, its first scan and NUMPAD
   presses. The build 95 DLL was verified before replacement: built == installed == reported (`9dd3c665…`) — no
   mismatch; build 96 installed as `b1be932f…`, ctest 2/2. Details: `build-95.md`, `build-96.md`.
+
+- **Build 103 (30.12): the physics scene of Vice Editor, ported whole.** Session of 30.12 on build 102 (clip
+  09.11.53, Person 9, two `jsync` windows) showed the lift is a per-tick fight: at the recorded fall the engine
+  pushes the lying stand-in up at up to 3.5 m/s and holds it vertical (gap to the recording grows to 1.06 m), and
+  after the fall a constant +0.3–0.4 m / UPDIFF 0.27 persists for seconds while the mod places it back every tick.
+  The fresh Vice Editor source (0.1.5) has no ready fix for this — same architecture — but its working recipe differs
+  from ours in five ways, all "the double is wholly out of the engine's physics scene":
+  - `SET_ENTITY_COMPLETELY_DISABLE_COLLISION` (`0xB7EC78A51FA7F137`): their `makeActor` (replay.cpp:593) calls it
+    **with (e, FALSE, TRUE)** and says TRUE makes actors still collide — in VI the bool reads as "collision ON", not
+    "disable"; their `physicsBack` (replay.cpp:611) puts it back with **(e, TRUE, TRUE)**. Out of our code since build
+    77 after the player fell through the ground once (the weak native alone does not clear the flag — bits 21/22 at
+    +0x234 of component `0x4E63D10(id)`, see above). Build 103 puts it back: set once at the hold, never flipped
+    (their vehicleclip.cpp:181: flipping corrupts the physics), **never on the player** (`held()` returns early for
+    `g_me`; `rehold()` no longer touches him either — `afreeze 0` used to unfreeze the player against `hold()`'s own
+    rule), restored first and with the strong call in `loose()`.
+  - Gravity off for **every** double, not only people (`makeActor` does `nat::gravity(e, false)` before the isPed
+    branch). Ours turned it off for peds only since build 90 — so after the config migration of build 101 (which
+    turned `actor_freeze` on for everyone) the parked cars of the editor, unfrozen with gravity on and not re-placed
+    while they stand still (`place` wants movement for vehicles), sank into the ground and took their seated people
+    with them (the user, session of 30.12, T2/T6). Fixed in build 103.
+  - `SET_ENTITY_VELOCITY` to **every** double every tick: the recorded one while it plays, zero while paused or
+    scrubbed (`replay.cpp:2455`). The place write alone leaves the engine's own velocity running between placements;
+    impulses pile up in it and the body is thrown (the 3.5 m/s above). People get it now too; the `actor_velocity`
+    key of the builds 90–97 experiment goes unread. A seated body rides its car and is not told separately.
+  - Drift read **after** the placement (their log line, replay.cpp:2447) — ours (`jsync`) read before it, which could
+    not tell "the write did not take" from "the engine moved it between ticks". Build 103 adds the `sync: put` line.
+  - Their doubles otherwise match ours already: mission entity, invincible, weak+strong collision off, gravity off,
+    block events, ragdoll off, clear tasks, pose written at the pass entry. Nothing else per tick for peds — no
+    freeze (deliberately: `leaveCars` unfreezes because "held in place, they stayed in the seat"), no tasks, no
+    ragdoll after spawn.
+  - On the watch flying with the body: their `posehook.cpp:277` leaves groups absent from the recording on the
+    engine's own channels — for a body the engine holds upright those are the upright-idle transforms, an accessory
+    then lives its own life. With the fight over the body (above) that should end by itself; cloth moves no entity in
+    their source either (`pace.h`: cloth is simulated from movement and game time).

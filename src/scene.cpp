@@ -179,8 +179,16 @@ static void setFrozen(Ent h, bool on) {
     }
 }
 static void held(Ent h) {
+    if (g_me && h == handleOf(g_me)) return;  // the player is never re-held here: hold() keeps him frozen and out of the physics flags himself, and the complete-collision native must not touch him (build 76: after the editor he fell through the ground, and the weak restore did not give it back)
     setFrozen(h, g_cfg.actorFreeze);
     call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+    // Vice Editor's makeActor (replay.cpp:593): beside the weak off, the complete native — (e, FALSE, TRUE) takes the body out of
+    // the engine's physics scene for good, so there is no capsule to ground it and no upright stance to hold it with; (e, TRUE,
+    // TRUE) puts it back (their physicsBack). Set once at the hold, never flipped back and forth (their vehicleclip.cpp:181:
+    // flipping corrupts the physics). The engine had a lying stand-in by the ears while this was missing (out since build 77):
+    // jsync of 30.12 shows it held 0.3 to 1.0 m above the recording, upright, fighting every placement — up to 3.5 m/s of push
+    // after a recorded fall, then a constant offset for seconds (tasks.md 10).
+    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, g_cfg.actorCollision != 0, true);
 }
 void rehold() {
     int n = 0;
@@ -510,8 +518,8 @@ static void hold(Actor& a) {  // the game's own hands off
         call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
     } else {
         held(h);  // unfrozen by default since build 97 (actor_freeze 0): an active body the recording places every tick; the old frozen hold on 1
-        if (a.pool == Pool::Ped && !g_cfg.actorFreeze && nativeHandler(N::SET_ENTITY_HAS_GRAVITY))
-            call(N::SET_ENTITY_HAS_GRAVITY, h, false);  // Vice Editor's makeActor: no gravity — the engine has nothing to hold or lift on a body it is not freezing (jsync build 89, the video of 30.12)
+        if (!g_cfg.actorFreeze && nativeHandler(N::SET_ENTITY_HAS_GRAVITY))
+            call(N::SET_ENTITY_HAS_GRAVITY, h, false);  // Vice Editor's makeActor gives EVERY double gravity off, not only the people: a vehicle left unfrozen with its gravity on sinks into the ground wherever it is not being put again — the parked cars of the editor went under it after the config migration of build 101, and all who sat in them with them (the user, session of 30.12, T2/T6)
     }
     a.looseHold = false;  // the hold starts as the config says: a body the recording has down is let go of it tick by tick only under actorLoose with the freeze on
     call(N::SET_ENTITY_VISIBLE, h, true);
@@ -522,6 +530,10 @@ static void hold(Actor& a) {  // the game's own hands off
     a.pose = pose::acquire();
 }
 static void loose(Ent h, bool ped) {
+    // Vice Editor's physicsBack order (replay.cpp:610): the complete native back on FIRST ((e, TRUE, TRUE) — its FALSE had taken
+    // the body out of the physics scene in held()), then the weak one, so nothing carries a disabled collision out of the editor
+    // (build 76: the player's ground did not come back with the weak native alone).
+    if (nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION)) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, true, true);
     // Unfrozen, then collision on with both flags off, then unfrozen once more: in this order and with these it freed the player in
     // game (2026-12-22, the third step of the landing), while collision on with the second flag and then one "unfrozen" left him frozen.
     call(N::FREEZE_ENTITY, h, false);
@@ -1870,15 +1882,14 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
             }
         }
         if (jerk) logf("jerk:   placed by the mod at %.4f%s", nowSec(), (settle || g_cfg.actorWarp || length(p - a.last) > 5.f) ? " (a warp)" : "");
-        // A vehicle's physics is told its velocity every tick it moves, not only when the experiment is on: a frozen car set
-        // without one slides, does not turn, and sinks into the textures. People keep the experiment (hair, cloth), vehicles do not.
-        if (tr.type == 1 && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
+        // Vice Editor tells the physics every double's velocity every tick (replay.cpp:2455): the recorded one while it plays,
+        // zero while paused or scrubbed. The place write alone leaves the engine's own velocity running between placements —
+        // impulses pile up in it and the body is thrown off the track (jsync of 30.12: a lying body pushed up at 3.5 m/s against
+        // the recording, then held 0.3 m above it for seconds). People get it too now, not only vehicles; the old actor_velocity
+        // experiment of builds 90-97 is over and its key goes unread. A seated body goes with its car and is not told separately.
+        if (a.lastAt > 0 && !a.seated && a.ptr != g_me) {  // the player too is not told: he is frozen and held by the recording, and his velocity was never the experiment's
             float dt = (float)std::max(0.001, nowSec() - a.lastAt);
-            V3 v = (p - a.last) * (1.f / dt);
-            if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
-        } else if (g_cfg.actorVelocity && a.lastAt > 0) {  // the game's physics is told how fast it moves, for what it simulates on the body (hair, cloth)
-            float dt = (float)std::max(0.001, nowSec() - a.lastAt);
-            V3 v = (p - a.last) * (1.f / dt);
+            V3 v = timeScale < 0.01f ? V3{} : (p - a.last) * (1.f / dt);
             if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
         }
         if (tr.type == 1 && a.pool == Pool::Vehicle) {  // task 17: turn the component itself, not a bone the LOD may not evaluate
@@ -1937,6 +1948,15 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
                 static face::Now s_face;
                 if (face::at(g_clip->faces, uint16_t(a.track), t, s_face)) face::set(a.pose, s_face);
             }
+        }
+        if (a.pool == Pool::Ped && a.pose >= 0 && a.pose == pose::syncSlot() && pose::syncOn()) {  // jsync, build 103: right after our write — did the place take at all? The next tick's line reads what the engine had left of it before the write; Vice Editor's want-vs-is drift line is read after the placement for the same reason (replay.cpp:2447)
+            V3 atPut;
+            Quat qPut;
+            transformOf(a.ptr, atPut, qPut);
+            V3 upPut = rotate(qPut, V3{0, 0, 1});
+            logf("sync: put      %.4f clip %.4f: the mod has it at %.3f %.3f %.3f; right after the write it is at %.3f %.3f %.3f (up %+.2f %+.2f %+.2f)",
+                 nowSec(), (double)t, (double)p.x, (double)p.y, (double)p.z, (double)atPut.x, (double)atPut.y, (double)atPut.z,
+                 (double)upPut.x, (double)upPut.y, (double)upPut.z);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
         posed += nowSec() - t1;
