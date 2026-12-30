@@ -4,3 +4,8 @@ out/
 *.user
 __pycache__/
 *.pyc
+
+# third-party binaries, not of the tree (rule: no builds in it): the VISE runtime bundles and the Vice Editor .asi
+VISE-Offline-Luau-*/
+VISE-Runner-Bundle-*/
+ViceEditor/ViceEditor.asi
