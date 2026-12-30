@@ -26,10 +26,19 @@ struct WheelKey {  // a vehicle's wheels at t; angles are unwrapped, spin is rad
     bool suspension = false;
 };
 struct SteerKey { float t = 0; float value = 0; };  // the driver's steering input
-struct DamageKey {  // a vehicle's condition at t (task 7, clip version 16), as Vice Editor reads it: windows 0..7 | tyres << 8 | broken doors << 16 | siren << 24
+struct PartDmg { uint32_t id = 0; float ratio = 0; };  // one part of a vehicle by the id the game gave it, and its damage ratio (task 7, clip version 17)
+struct DamageKey {  // a vehicle's condition at t (task 7, clip version 16+), as Vice Editor reads it: windows 0..7 | tyres << 8 | broken doors << 16 | siren << 24; from version 17 the vehicle's own state as well
     float t = 0;    // when it was read
     uint32_t bits = 0;
     float dirt = 0;  // its dirt level 0..1
+    // version 17 (build 104): the vehicle's own damage state, as the natives ViceHook's dictionary verifies read it. -1 where a native did not answer
+    float dmg = 0;       // VI_GET_VEHICLE_DAMAGE: the whole damage 0..1
+    float cond = -1;     // VI_GET_VEHICLE_CONDITION (entity, false)
+    float deform = -1;   // VI_GET_VEHICLE_DEFORMATION_LEVEL: the average of its dent records
+    float body = -1;     // GET_VEHICLE_BODY_HEALTH — what SET_VEHICLE_BODY_HEALTH sets
+    float engine = -1;   // GET_VEHICLE_ENGINE_HEALTH
+    uint32_t nParts = 0;     // how many of parts[] are filled
+    PartDmg parts[16] = {};  // the parts hurt at t (their ratio above 0.01), by the ids the game gave them
 };
 
 // A vehicle's door on playback: the game is asked of it only when its place moves by a fifth, or it opens or shuts.

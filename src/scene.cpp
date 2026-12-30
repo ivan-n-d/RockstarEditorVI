@@ -47,6 +47,7 @@ struct Actor {
     bool condHas = false;               // its condition was applied at least once
     bool probed = false;                // build 99: the vehicle-damage natives probe ran over it once
     float dirtSet = -1.f;               // its dirt level as set (-1: not yet)
+    float bodySet = -1.f, engineSet = -1.f;  // build 104: its body and engine health as set (-1: not yet) — the recording's own numbers, put back as numbers
     uint32_t glass = 0; int glassTick = -1;  // windows still to break, and the ticks spent on them (-1: not started) (task 7, Vice Editor's breakGlass)
     double looseAt = -100;        // when the "aloose" hold of this body was last switched (hysteresis, build 97): a state key near its threshold would otherwise flap down/up every tick and each switch is a frame the engine gets at the matrix (the video of 30.12)
     uint32_t handBase = 0, handNow = 0;  // what the person held when the clip began, and what its stand-in holds now
@@ -575,6 +576,8 @@ static void let(Actor& a) {
         a.glass = 0;
         a.glassTick = -1;
         a.dirtSet = -1.f;
+        a.bodySet = -1.f;  // build 104: the health the playback put on goes with the repair before the car goes back to the world
+        a.engineSet = -1.f;
     }
     call(N::SET_ENTITY_VISIBLE, h, true);
     if (a.ptr != g_me) {  // the player is put back in leave()
@@ -1289,11 +1292,10 @@ static void keepDoors(Actor& a, const Track& tr, float t) {
 // store/restore of the condition (a no-op when nothing changed between the two) and its record taken
 // away again; nothing is applied to the vehicle. A fault stops the probes for the run.
 namespace {
-constexpr uint64_t kPDamage = 0xC26C7E69CF94CBB1ULL, kPPartHealth = 0x93C629215C54A852ULL, kPPartMaxDmg = 0x127FAA37E18754BCULL,
-    kPPartDmg = 0x3AF90116C7183177ULL, kPPartRatio = 0x5D3957FD8E8CFC2DULL, kPDeform = 0x67DBA2EBEC606795ULL,
-    kPCondition = 0x1721E2C44D50D142ULL, kPTyreMissing = 0xF6EEA69D3C3FC26AULL, kPWheelCount = 0x3FFEBA819F9FD60AULL,
-    kPWheelsBreak = 0xB2A7B40FB307E3DDULL, kPCtrlIn = 0x2FB102F52A8CC950ULL, kPStoreCond = 0x22F74E670A7452D6ULL,
-    kPRestoreCond = 0x14E5F2782BB15189ULL, kPRemoveStored = 0x18E5C2204FFA7A1FULL;
+constexpr uint64_t kPDamage = 0xC26C7E69CF94CBB1ULL, kPCondition = 0x1721E2C44D50D142ULL, kPDeform = 0x67DBA2EBEC606795ULL,
+    kPWheelCount = 0x3FFEBA819F9FD60AULL, kPWheelsBreak = 0xB2A7B40FB307E3DDULL, kPCtrlIn = 0x2FB102F52A8CC950ULL,
+    kPStoreCond = 0x22F74E670A7452D6ULL, kPRestoreCond = 0x14E5F2782BB15189ULL, kPRemoveStored = 0x18E5C2204FFA7A1FULL,
+    kPPartMaxDmg = 0x127FAA37E18754BCULL, kPTyreMissing = 0xF6EEA69D3C3FC26AULL;  // build 104: the part reads go through N::VI_GET_VEHICLE_PART_RATIO and the id discovery of common.h's words; the max-damage line stayed for the raw read
 constexpr uint32_t kInSteering = 0x74D5E091, kInThrottle = 0xEA0151DC, kInBrake = 0x0E83633C;  // the joaat of the words the game's scripts pass as the input's name
 int g_probeFaults = 0;
 }  // namespace
@@ -1320,19 +1322,41 @@ static void probeEnt(Ent h, const char* what, int id, uint64_t model) {
         else
             snprintf(b, sizeof b, "probe99: %s %d: damage %.3f condition %.3f deformation %.3f wheels %d canBreak %d tyreMissing %d", what, id, dmg, cond, deform, wheels, (int)canBreak, (int)tyreMiss);
         logf(b);
+        // build 104: the part ids of this car, discovered as the recording discovers them (the game knows its parts under names
+        // or types, not by index — session of 30.12: every part probe over the indices 0..7 answered nothing on a car with real
+        // damage). The raw cells of each word that answers are logged, that the game's layout of the list can be read from them
         int seen = 0;
-        if (nativeHandler(kPPartRatio))
-            for (int i = 0; i < 8; i++) {
-                float ratio = call<float>(kPPartRatio, h, i);
-                float d = nativeHandler(kPPartDmg) ? call<float>(kPPartDmg, h, i) : -1.f;
-                float hp = nativeHandler(kPPartHealth) ? call<float>(kPPartHealth, h, (uint32_t)i) : -1.f;
-                float mx = nativeHandler(kPPartMaxDmg) ? call<float>(kPPartMaxDmg, h, i) : -1.f;
-                if (ratio <= 0.f && d <= 0.f && hp <= 0.f && mx <= 0.f) continue;
-                seen++;
-                snprintf(b, sizeof b, "probe99:   part %d: ratio %.3f damage %.1f health %.3f max %.1f", i, ratio, d, hp, mx);
-                logf(b);
+        for (int wIdx = 0; wIdx < kPartWordCount; wIdx++) {
+            uint32_t j = joaat(kPartWords[wIdx]);
+            if (nativeHandler(N::VI_GET_VEHICLE_PARTS_OF_TYPE)) {
+                alignas(16) uint64_t buf[8] = {};
+                if (call<bool>(N::VI_GET_VEHICLE_PARTS_OF_TYPE, h, j, (void*)buf)) {
+                    const uint32_t* p = (const uint32_t*)buf;
+                    snprintf(b, sizeof b, "probe99:   type %s answers, cells %016llX %016llX %016llX %016llX", kPartWords[wIdx],
+                             (unsigned long long)buf[0], (unsigned long long)buf[1], (unsigned long long)buf[2], (unsigned long long)buf[3]);
+                    logf(b);
+                    for (int q = 0; q < 4 && q < 16; q++) {
+                        uint32_t id = p[q];
+                        if (!id) continue;
+                        float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)id) : -1.f;
+                        float mx = nativeHandler(kPPartMaxDmg) ? call<float>(kPPartMaxDmg, h, (int)id) : -1.f;
+                        if (ratio > 0.f) seen++;
+                        snprintf(b, sizeof b, "probe99:   part %08X (%s): ratio %.3f max %.1f", id, kPartWords[wIdx], ratio, mx);
+                        logf(b);
+                    }
+                }
             }
-        if (!seen) logf("probe99:   no part of 0..7 answered a damage above 0");
+            if (nativeHandler(N::VI_GET_VEHICLE_PART_ID_FROM_NAME)) {
+                uint64_t one = 0;
+                if (call<bool>(N::VI_GET_VEHICLE_PART_ID_FROM_NAME, h, (int)j, (void*)&one) && (uint32_t)one) {
+                    float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)(uint32_t)one) : -1.f;
+                    if (ratio > 0.f) seen++;
+                    snprintf(b, sizeof b, "probe99:   name %s -> part %08X: ratio %.3f", kPartWords[wIdx], (unsigned)(uint32_t)one, ratio);
+                    logf(b);
+                }
+            }
+        }
+        if (!seen) logf("probe99:   no part word of the %d answered a damage above 0 (the indices 0..7 are not part ids — build 104 asks the names instead)", kPartWordCount);
         if (nativeHandler(kPCtrlIn)) {
             alignas(16) uint64_t o1[8] = {}, o2[8] = {}, o3[8] = {};
             bool s = call<bool>(kPCtrlIn, h, kInSteering, (void*)o1);
@@ -1341,11 +1365,17 @@ static void probeEnt(Ent h, const char* what, int id, uint64_t model) {
             logf("probe99:   control inputs: steering %d cell %016llX, throttle %d cell %016llX, brake %d cell %016llX", (int)s, (unsigned long long)o1[0], (int)t, (unsigned long long)o2[0], (int)br, (unsigned long long)o3[0]);
         }
         if (g_cfg.probeRoundtrip && nativeHandler(kPStoreCond)) {
+            // build 104: the roundtrip says what it measured — the condition before the store and after the restore, next to the
+            // restore's own answer. The session of 30.12 logged only "stored 3561202152, restored 1": that 1 is the native's true,
+            // not a broken record, and nothing was read after it — whether the condition goes back was unknown (the dev command
+            // "probehurt" does that A/B on a hurt body health)
+            float c0 = nativeHandler(N::VI_GET_VEHICLE_CONDITION) ? call<float>(N::VI_GET_VEHICLE_CONDITION, h, false) : -1.f;
             uint32_t id2 = call<uint32_t>(kPStoreCond, h);
             bool ok = false;
             if (id2 && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)id2, 0);
+            float c1 = nativeHandler(N::VI_GET_VEHICLE_CONDITION) ? call<float>(N::VI_GET_VEHICLE_CONDITION, h, false) : -1.f;
             if (id2 && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)id2);
-            logf("probe99:   condition roundtrip: stored %u, restored %d, the record taken away again", id2, (int)ok);
+            logf("probe99:   condition roundtrip: stored %u, restore said %d; condition %.3f before the store, %.3f after the restore", id2, (int)ok, c0, c1);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_probeFaults++;
@@ -1375,6 +1405,8 @@ static void keepDamage(Actor& a, const Track& tr, float t) {
         a.condSet &= 0xFF000000u;
         a.glass = 0;
         a.dirtSet = -1.f;
+        a.bodySet = -1.f;  // build 104: the repair takes the body and engine health back to whole, as the recording's keys will set them again
+        a.engineSet = -1.f;
         for (int i = 0; i < 8; i++) { a.doorCmd[i] = 0; a.doorSet[i] = false; }  // the repair shut the doors: their place is asked for again
         if (g_cfg.diagnostics && saidGlass++ < 8) logf("vehicle %d: sought back past its damage at %.2f s: repaired, then applied again", a.track, t);
     }
@@ -1392,6 +1424,25 @@ static void keepDamage(Actor& a, const Track& tr, float t) {
     if (std::abs(k->dirt - a.dirtSet) > 0.02f && nativeHandler(N::DIRT_SET)) {
         call(N::DIRT_SET, h, k->dirt < 0 ? 0.f : (k->dirt > 1 ? 1.f : k->dirt));
         a.dirtSet = k->dirt;
+    }
+    // build 104 (task 7): the vehicle's own state — body and engine health as recorded, put on as the same numbers whatever
+    // their scale is (the read is of what the setter sets). The hurt parts go behind the parts flag: VI_SET_VEHICLE_PART_DAMAGE
+    // takes two arguments ViceHook's dictionary leaves unnamed, and "probehurt" has not yet said in game that the call accepts them
+    if (k->body >= 0 && std::abs(k->body - a.bodySet) > 1.f && nativeHandler(N::SET_VEHICLE_BODY_HEALTH)) {
+        call(N::SET_VEHICLE_BODY_HEALTH, h, k->body);
+        a.bodySet = k->body;
+    }
+    if (k->engine >= 0 && std::abs(k->engine - a.engineSet) > 1.f && nativeHandler(N::SET_VEHICLE_ENGINE_HEALTH)) {
+        call(N::SET_VEHICLE_ENGINE_HEALTH, h, k->engine);
+        a.engineSet = k->engine;
+    }
+    if (g_cfg.playParts && k->nParts && nativeHandler(N::VI_SET_VEHICLE_PART_DAMAGE)) {
+        static int saidParts = 0;
+        for (uint32_t q = 0; q < k->nParts; q++) {
+            float r = k->parts[q].ratio < 0.f ? 0.f : (k->parts[q].ratio > 1.f ? 1.f : k->parts[q].ratio);
+            call(N::VI_SET_VEHICLE_PART_DAMAGE, h, (int)k->parts[q].id, r, true, false, h, 0);  // byMax, set; the last two as the vehicle itself and nothing — until the game has said otherwise
+        }
+        if (g_cfg.diagnostics && saidParts++ < 8) logf("vehicle %d: its recorded part damages put on at %.2f s (%u parts, byMax set)", a.track, t, k->nParts);
     }
     a.condHas = true;
     a.condSet = k->bits;
@@ -1447,6 +1498,60 @@ static void keepCar(Actor& a, const Track& tr, float t, float far_) {
         if (want != now) car::setLights(a.ptr, want, now);
     }
     if (a.here && a.ptr) probeVehicle(a);  // build 99: the vehicle-damage natives read once over it
+}
+
+// The A/B of the condition record (task 7, build 104, dev command "probehurt"): store a world car's condition, hurt its body
+// health, read everything again, put the condition back and read it once more — one line that says whether VI_RESTORE_VEHICLE_
+// CONDITION takes the damage back and whether the deformation level follows it. The session of 30.12 could not say: its roundtrip
+// logged the restore's true as a failure ("the record taken away again") and never read the state after it. Run where no car is
+// missed: up to 4 world cars are hurt for a moment and their condition put back; the clip's own stand-ins are not touched.
+// The probe of one car sits in its own function: __try forbids anything with a destructor in the same function, and the walk over
+// the street's vehicles hands out a vector of handles.
+static void hurtOne(uintptr_t v, int w) {
+    Ent h = handleIfAny(v);
+    if (!h) return;
+    __try {
+        float d0 = -1, c0 = -1, f0 = -1, b0 = -1;
+        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d0 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
+        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c0 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
+        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f0 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
+        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b0 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
+        uint32_t rec = nativeHandler(kPStoreCond) ? call<uint32_t>(kPStoreCond, h) : 0;
+        if (nativeHandler(N::SET_VEHICLE_BODY_HEALTH)) call(N::SET_VEHICLE_BODY_HEALTH, h, 250.f);  // a hurt, whatever the scale: the reads before and after say what it was
+        float d1 = -1, c1 = -1, f1 = -1, b1 = -1;
+        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d1 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
+        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c1 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
+        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f1 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
+        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b1 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
+        bool ok = false;
+        if (rec && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)rec, 0);
+        float d2 = -1, c2 = -1, f2 = -1, b2 = -1;
+        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d2 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
+        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c2 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
+        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f2 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
+        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b2 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
+        if (rec && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)rec);
+        logf("probehurt: world car %d (model %016llX): before damage %.3f cond %.3f deform %.3f body %.1f | hurt (body set 250): damage %.3f cond %.3f deform %.3f body %.1f | restored (record %u, restore said %d): damage %.3f cond %.3f deform %.3f body %.1f",
+             w, (unsigned long long)modelOf(v), d0, c0, f0, b0, d1, c1, f1, b1, rec, (int)ok, d2, c2, f2, b2);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_probeFaults++;
+        logf("probehurt: world car %d faulted (0x%08X); the rest of the run asks nothing of them", w, GetExceptionCode());
+    }
+}
+void hurtProbe() {
+    if (!g_cfg.probeNatives || g_probeFaults > 8) { logf("probehurt: the probes are off (probe99 0) or a fault stopped their run"); return; }
+    int w = 0;
+    for (uintptr_t v : live(Pool::Vehicle)) {
+        if (w >= 4 || g_probeFaults > 8) break;
+        Ent h = handleIfAny(v);
+        if (!h) continue;
+        bool onStage = false;
+        for (auto& a : g_actors) if (a.here && a.ptr && handleOf(a.ptr) == h) { onStage = true; break; }
+        if (onStage) continue;  // the clip's own cars: their state belongs to the recording, not to this test
+        hurtOne(v, w);
+        w++;
+    }
+    logf("probehurt: %d world car%s read (the clip's own stand-ins are not touched)", w, w == 1 ? "" : "s");
 }
 
 void reprobe() {  // the dev command "probe99": the probes run again over the vehicles on stage now, and over the world's cars (build 101)

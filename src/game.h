@@ -138,6 +138,14 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     DIRT_GET = 0x08DEC77710F86AAA, DIRT_SET = 0x116EA2F58A73CB9F,  // (vehicle) its dirt level 0..1
     VEHICLE_FIXED = 0x562E51A9867EED7D,  // (vehicle): repaired whole — the way back is undone when the clip is sought back
     SIREN_ON = 0x2BD8340A7E0612F6, SET_SIREN = 0xBF8DB1700AE93DC1,
+    // the vehicle's own damage state (task 7, build 104): the hashes ViceHook's dictionary verifies (data/natives-1794606036.json,
+    // their RVAs in the damage component 0x2B78C.. and the vehicle component 0x4A8..)
+    VI_GET_VEHICLE_DAMAGE = 0xC26C7E69CF94CBB1, VI_GET_VEHICLE_CONDITION = 0x1721E2C44D50D142,  // (vehicle[, false]) the whole damage and the condition, each 0..1
+    VI_GET_VEHICLE_DEFORMATION_LEVEL = 0x67DBA2EBEC606795,  // (vehicle) the average of its dent records; read-only — no setter is known
+    VI_GET_VEHICLE_PART_RATIO = 0x5D3957FD8E8CFC2D,  // (vehicle, part id) its damage 0..1 — the one the recording keeps per part
+    GET_VEHICLE_BODY_HEALTH = 0x81CC3E91BDEEC47A, GET_VEHICLE_ENGINE_HEALTH = 0xBC4DDF7E6F240053,  // (vehicle) what the setters below set; read as numbers and put back as numbers, whatever the scale is
+    VI_GET_VEHICLE_PARTS_OF_TYPE = 0x6E0B2C1768B0DA7B, VI_GET_VEHICLE_PART_ID_FROM_NAME = 0x282FA1C2890CEA5F,  // (vehicle, name/type hash, out): a vehicle's parts are known by the game under names — what answers of kPartWords is kept and asked of again (session of 30.12: the indices 0..7 are not part ids, which is why every part probe answered nothing)
+    VI_SET_VEHICLE_PART_DAMAGE = 0x7D6D6C67FD875D32,  // (vehicle, part id, amount, byMax, addSet, entity, int): the last two are unnamed in ViceHook's dictionary — put on playback only behind the parts flag, after "probehurt" has said in game that the call takes them
     // what a person wears (look.cpp; the working names are ViceHook's)
     OUTFIT_MAKE = 0xF3C87E2F9F2FF6B1, OUTFIT_COPY_PED = 0xB50C7619AE6B8700, OUTFIT_LOOK = 0xAFA09F8BEEEE7FB7, OUTFIT_LOADED = 0xFCB8DFE9665755DB,
     OUTFIT_WEAR = 0x33E80177B03DA5B6, OUTFIT_RELEASE = 0x8D7FC24751107432,

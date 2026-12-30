@@ -211,7 +211,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 16;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects; 14: the faces (task 2а), 15: each vehicle's wheels and steering (task 17), 16: a vehicle's condition — windows, tyres, broken doors, siren, dirt (task 7)
+constexpr uint32_t kMagic = 0x43365652, kVersion = 17;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects; 14: the faces (task 2а), 15: each vehicle's wheels and steering (task 17), 16: a vehicle's condition — windows, tyres, broken doors, siren, dirt (task 7), 17: the vehicle's own damage state — whole damage, condition, deformation level, body and engine health, hurt parts by their ids (task 7, build 104)
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -293,7 +293,15 @@ bool saveClip(Clip& c) {
             }
             o.a(t.pose.seg); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
             o.a(t.wheels); o.a(t.steer);  // version 15: the vehicle's own wheel component, not its rarely evaluated pose
-            o.a(t.damage);  // version 16: the vehicle's condition — windows, tyres, broken doors, siren, dirt (task 7)
+            // version 17: the damage keys carry the vehicle's own state too, field by field (the file holds no padding of the struct);
+            // a clip of version 16 and older is read by the old layout below and its new fields stay at their defaults
+            o.v<uint64_t>(t.damage.size());
+            for (const auto& d : t.damage) {
+                o.v(d.t); o.v(d.bits); o.v(d.dirt); o.v(d.dmg); o.v(d.cond); o.v(d.deform); o.v(d.body); o.v(d.engine);
+                uint32_t np = d.nParts < 16 ? d.nParts : 16;
+                o.v(np);
+                for (uint32_t p = 0; p < np; p++) { o.v(d.parts[p].id); o.v(d.parts[p].ratio); }
+            }
         }
         o.v<uint32_t>((uint32_t)c.bangs.size());  // one after the other, that no padding of the struct goes into the file
         for (const auto& b : c.bangs) { o.v(b.t); o.v(b.p); o.v(b.type); o.v(b.radius); o.v(b.reach); o.v(b.a); o.v(b.b); }
@@ -790,7 +798,30 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
         }
         i.a(t.pose.times); i.a(t.pose.offsets); i.a(t.pose.data);
         if (c->version >= 15) { i.a(t.wheels); i.a(t.steer); }
-        if (c->version >= 16) i.a(t.damage);
+        if (c->version >= 16) {
+            if (c->version >= 17) {  // build 104: field by field, the way version 17 writes them
+                uint64_t n = 0;
+                i.v(n);
+                if (!i.f || n > i.size / 36) i.f.setstate(std::ios::failbit);  // 36 bytes is the least a key can take (nine fields of four)
+                for (uint64_t k = 0; k < n && i.f; k++) {
+                    DamageKey d;
+                    i.v(d.t); i.v(d.bits); i.v(d.dirt); i.v(d.dmg); i.v(d.cond); i.v(d.deform); i.v(d.body); i.v(d.engine); i.v(d.nParts);
+                    if (d.nParts > 16) d.nParts = 16;  // a key that claims more parts than it can hold: the array is what there is
+                    for (uint32_t p = 0; p < d.nParts && i.f; p++) { i.v(d.parts[p].id); i.v(d.parts[p].ratio); }
+                    t.damage.push_back(d);
+                }
+            } else {  // version 16's layout: three fields a key, raw; its new fields stay at their defaults
+                struct Old { float t; uint32_t bits; float dirt; };
+                uint64_t n = 0;
+                i.v(n);
+                if (!i.f || n > i.size / sizeof(Old)) i.f.setstate(std::ios::failbit);
+                for (uint64_t k = 0; k < n && i.f; k++) {
+                    Old o16;
+                    i.v(o16.t); i.v(o16.bits); i.v(o16.dirt);
+                    t.damage.push_back({o16.t, o16.bits, o16.dirt});
+                }
+            }
+        }
         if (!i.f) { logf("clip %s is cut short", id.c_str()); return nullptr; }
         bool wheelsOk = t.wheels.size() <= 100000 && t.steer.size() <= 100000;
         for (const auto& w : t.wheels) {

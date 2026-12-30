@@ -1602,3 +1602,25 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
     engine's own channels — for a body the engine holds upright those are the upright-idle transforms, an accessory
     then lives its own life. With the fight over the body (above) that should end by itself; cloth moves no entity in
     their source either (`pace.h`: cloth is simulated from movement and game time).
+
+- **Build 104 (30.12): the vehicle's own damage state — clip v17, and two lessons from the session of 30.12.**
+  - The part id space of a vehicle is **named, not indexed**: `VI_GET_VEHICLE_PART_ID_FROM_NAME` (0x282FA1C2890CEA5F,
+    `b(E,i,Any)`, rva 0x2B78C00) "goes through the vehicle's list of parts and compares the hash" — the probe's
+    indices 0..7 simply are not part ids, which is why every part probe answered nothing on a car with real damage
+    (session of 30.12, T5). The reads themselves are alive (`f(E,i)` at 0x2B78F20/0x2B79000); what was missing was
+    valid ids. Build 104 discovers them by asking `VI_GET_VEHICLE_PARTS_OF_TYPE` / `PART_ID_FROM_NAME` of 22 candidate
+    words (common.h kPartWords), caches per model, and the probe logs the raw cells so the game's list layout can be
+    read from a first run.
+  - "STORE/RESTORE condition is broken" was premature: `VI_RESTORE_VEHICLE_CONDITION` (0x14E5F2782BB15189, `b(E,i,i)`)
+    returned **true** — the native's success — and the log line ("the record taken away again") read that as a failure;
+    no state was read after the restore. The dev command `probehurt` now does the honest A/B: store → read → hurt the
+    body health (250) → read → restore(record, 0) → read → remove, one before/hurt/restored line per world car.
+  - The whole-state setters are corroborated and safe: `GET/SET_VEHICLE_BODY_HEALTH` (0x81CC3E91BDEEC47A /
+    0x0D73985FAA33551B) and engine (0xBC4DDF7E6F240053 / 0x74B9AB107423A466) — recorded numbers are put back as the
+    same numbers whatever the scale. `VI_GET_VEHICLE_DEFORMATION_LEVEL` has no setter: dents follow the damage, and
+    whether restore takes them back is one of the questions `probehurt` answers.
+  - `VI_SET_VEHICLE_PART_DAMAGE` (0x7D6D6C67FD875D32, `v(E,i,f,B,B,E,i)`, rva 0x2B79400): the first bool multiplies
+    the amount by the part's maximum, the second picks add vs set — but the last two arguments are unnamed in
+    ViceHook's dictionary, so playback of part damage stays behind `playParts` (off) until the game has said the call
+    takes them. Vice Editor itself keeps no per-part state at all (its recorder reads doors/steering/dirt and the
+    damage bits we already ported in build 95) — this path is ours, built on the dictionary's evidence.

@@ -102,7 +102,7 @@ void postKey(int vk);
 }
 
 namespace scene { void newOwner(); uint32_t sweeps(); }
-namespace scene { void reprobe(); }  // build 99: the vehicle-damage probes run again over the vehicles on stage now (the dev command "probe99")  // sweeps: how often the street's own life was taken away since the start (the rate line: the longest tick with a sweep or without)
+namespace scene { void reprobe(); void hurtProbe(); }  // build 99: the vehicle-damage probes run again over the vehicles on stage now (the dev command "probe99"); build 104: the condition A/B — store, hurt the body health, restore, read (the dev command "probehurt")  // sweeps: how often the street's own life was taken away since the start (the rate line: the longest tick with a sweep or without)
 
 // Explosions (fx.cpp): the engine's own "add an explosion" is hooked; while a recording runs each one that goes through it is taken,
 // and on playback the clip's are made again by ADD_EXPLOSION.

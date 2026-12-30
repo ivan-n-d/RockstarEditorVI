@@ -7,6 +7,7 @@
 #include <thread>
 #include <unordered_map>
 #include <numeric>
+#include <algorithm>
 
 namespace rec {
 using namespace game;
@@ -31,6 +32,36 @@ static int g_afterLooked = 0, g_afterBodies = 0, g_afterBones = 0;  /* what the 
 struct ObjLive { int track; uintptr_t ptr; uint32_t slot; double seen; };
 struct ObjSeen { uint32_t slot; V3 p; };
 static std::vector<ObjLive> g_objs;
+
+// The part ids of a model, discovered once (task 7, build 104): the game knows a vehicle's parts under names or types
+// (VI_GET_VEHICLE_PART_ID_FROM_NAME, VI_GET_VEHICLE_PARTS_OF_TYPE — ViceHook's dictionary, their RVAs in the damage component),
+// so kPartWords are asked of both and whatever answers is kept for every reading of that model. The session of 30.12 showed
+// why this is needed: the indices 0..7 are not part ids — every part probe over them answered nothing on a car with real
+// damage (probe99's own lines). What the game's id space holds is learned from the probe's raw cells; the list of words grows there.
+static std::unordered_map<uint64_t, std::vector<uint32_t>> g_partIds;
+static const std::vector<uint32_t>& partIdsOf(uint64_t model, Ent h) {
+    auto it = g_partIds.find(model);
+    if (it != g_partIds.end()) return it->second;
+    std::vector<uint32_t> ids;
+    for (int w = 0; w < kPartWordCount; w++) {
+        uint32_t j = joaat(kPartWords[w]);
+        if (nativeHandler(N::VI_GET_VEHICLE_PARTS_OF_TYPE)) {
+            alignas(16) uint64_t buf[8] = {};
+            if (call<bool>(N::VI_GET_VEHICLE_PARTS_OF_TYPE, h, j, (void*)buf)) {
+                const uint32_t* p = (const uint32_t*)buf;  // the list's entries are read as part ids, four to a cell, until the game has said otherwise
+                for (int k = 0; k < 16 && ids.size() < 48; k++)
+                    if (p[k]) ids.push_back(p[k]);
+            }
+        }
+        if (nativeHandler(N::VI_GET_VEHICLE_PART_ID_FROM_NAME)) {
+            uint64_t one = 0;
+            if (call<bool>(N::VI_GET_VEHICLE_PART_ID_FROM_NAME, h, (int)j, (void*)&one) && (uint32_t)one) ids.push_back((uint32_t)one);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return g_partIds.emplace(model, std::move(ids)).first->second;
+}
 static std::unordered_map<uintptr_t, ObjSeen> g_objWas;
 static double g_lastObj;
 static constexpr int kMostObjects = 24;
@@ -604,15 +635,52 @@ void tick() {
                 if (call<bool>(N::SIREN_ON, h)) bits |= 1u << 24;
                 float dirt = call<float>(N::DIRT_GET, h);
                 if (!std::isfinite(dirt)) dirt = l.condHas ? l.condDirt : 0.f;
-                if (!l.condHas || bits != l.condBits || std::abs(dirt - l.condDirt) > 0.02f) {
-                    if (t.damage.size() < 10000) {
-                        t.damage.push_back({g_t, bits, dirt});
-                        if (g_cfg.diagnostics && t.damage.size() == 1) logf("vehicle %d: its condition kept from %.2f s on (bits %08X, dirt %.2f)", l.track, g_t, bits, dirt);
+                // build 104 (task 7): the vehicle's own damage state, read with the natives ViceHook's dictionary verifies —
+                // whole damage, condition, deformation level, body and engine health; and the hurt parts by their ids. Every
+                // read guarded: a native that is not there leaves its field at -1 and nothing of it is kept or applied
+                float dmg = -1.f, cond = -1.f, deform = -1.f, body = -1.f, engine = -1.f;
+                if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) { float x = call<float>(N::VI_GET_VEHICLE_DAMAGE, h); if (std::isfinite(x)) dmg = x; }
+                if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) { float x = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false); if (std::isfinite(x)) cond = x; }
+                if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) { float x = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h); if (std::isfinite(x)) deform = x; }
+                if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) { float x = call<float>(N::GET_VEHICLE_BODY_HEALTH, h); if (std::isfinite(x)) body = x; }
+                if (nativeHandler(N::GET_VEHICLE_ENGINE_HEALTH)) { float x = call<float>(N::GET_VEHICLE_ENGINE_HEALTH, h); if (std::isfinite(x)) engine = x; }
+                PartDmg pd[16];
+                uint32_t np = 0;
+                if (nativeHandler(N::VI_GET_VEHICLE_PART_RATIO))
+                    for (uint32_t id : partIdsOf(t.model, h)) {
+                        if (np >= 16) break;
+                        float r = call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)id);
+                        if (std::isfinite(r) && r > 0.01f) pd[np++] = {id, r};
                     }
-                    l.condHas = true;
-                    l.condBits = bits;
-                    l.condDirt = dirt;
+                DamageKey k;
+                k.t = g_t;
+                k.bits = bits;
+                k.dirt = dirt;
+                k.dmg = dmg;
+                k.cond = cond;
+                k.deform = deform;
+                k.body = body;
+                k.engine = engine;
+                k.nParts = np;
+                for (uint32_t q = 0; q < np; q++) k.parts[q] = pd[q];
+                auto moved = [](float a, float b, float e) { return (a < 0 || b < 0) ? a != b : std::abs(a - b) > e; };
+                bool changed = !l.condHas;
+                if (!changed) {
+                    const DamageKey& o = t.damage.back();
+                    changed = bits != o.bits || std::abs(dirt - o.dirt) > 0.02f || moved(k.dmg, o.dmg, 0.01f) || moved(k.cond, o.cond, 0.005f) ||
+                              moved(k.deform, o.deform, 0.005f) || moved(k.body, o.body, 1.f) || moved(k.engine, o.engine, 1.f) || k.nParts != o.nParts;
+                    for (uint32_t q = 0; !changed && q < np; q++)
+                        if (k.parts[q].id != o.parts[q].id || std::abs(k.parts[q].ratio - o.parts[q].ratio) > 0.01f) changed = true;
                 }
+                if (changed && t.damage.size() < 10000) {
+                    t.damage.push_back(k);
+                    if (g_cfg.diagnostics && t.damage.size() == 1)
+                        logf("vehicle %d: its condition kept from %.2f s on (bits %08X, dirt %.2f, damage %.3f, condition %.3f, deformation %.3f, body %.1f, engine %.1f, %u part%s hurt)",
+                             l.track, g_t, bits, dirt, dmg, cond, deform, body, engine, np, np == 1 ? "" : "s");
+                }
+                l.condHas = true;
+                l.condBits = bits;
+                l.condDirt = dirt;
             }
         }
         if (t.type == 1 && steerTime) {  // the driver's input, as a track rather than a rarely evaluated wheel bone

@@ -597,10 +597,22 @@ int main() {
         CHECK(wheels::sampleSteer(v, 1.f, steer) && near_(steer, 0));
         CHECK(wheels::packSpring(-1.f, 3.f) == wheels::packSpring(0.f, 2.f));
 
-        // task 7: the vehicle's condition — windows, a tyre, a torn door, the siren, and the dirt; picked by time, and through the file
-        v.damage = {{0.f, 0, 0.f}, {1.f, (1u << 2) | (1u << 9) | (1u << 18) | (1u << 24), 0.4f}};
+        // task 7: the vehicle's condition — windows, a tyre, a torn door, the siren, and the dirt; picked by time, and through the file.
+        // Build 104 (clip version 17): the second key carries the vehicle's own state too — whole damage, condition, deformation,
+        // body and engine health, and two hurt parts by their ids; the first key keeps the old fields at their defaults
+        DamageKey dk1{1.f, (1u << 2) | (1u << 9) | (1u << 18) | (1u << 24), 0.4f};
+        dk1.dmg = 0.35f;
+        dk1.cond = 0.6f;
+        dk1.deform = 0.12f;
+        dk1.body = 350.f;
+        dk1.engine = 800.f;
+        dk1.nParts = 2;
+        dk1.parts[0] = {0xABCD1234u, 0.5f};
+        dk1.parts[1] = {0x99u, 0.25f};
+        v.damage = {{0.f, 0, 0.f}, dk1};
         CHECK(v.damageAt(0.5f) == &v.damage[0] && v.damageAt(1.5f) == &v.damage[1]);
         CHECK(v.damageAt(1.5f)->bits == ((1u << 2) | (1u << 9) | (1u << 18) | (1u << 24)) && near_(v.damageAt(1.5f)->dirt, 0.4f));
+        CHECK(near_(v.damageAt(0.f)->cond, -1.f) && v.damageAt(0.f)->nParts == 0);  // a key of the old fields keeps its defaults
 
         dust::Rule r{0x11, 0x22, 0x33, 10, 2, 4, 1, 5, 20, 3, 8, 0.2f, 0.8f};
         CHECK(near_(dust::part(5, 2, 4), 1) && near_(dust::part(1, 2, 4), 0) && near_(dust::part(3, 2, 4), 0.5f));
@@ -621,13 +633,17 @@ int main() {
         wc.tracks.push_back(v);
         CHECK(saveClip(wc));
         auto wl = loadClip("selftest wheels");
-        CHECK(wl && wl->version == 16 && wl->tracks.size() == 1 && wl->tracks[0].wheels.size() == 2 && wl->tracks[0].steer.size() == 2);
+        CHECK(wl && wl->version == 17 && wl->tracks.size() == 1 && wl->tracks[0].wheels.size() == 2 && wl->tracks[0].steer.size() == 2);
         if (wl && wl->tracks.size() == 1) {
             CHECK(wheels::sampleWheel(wl->tracks[0], 0.2f, w) && near_(w.angle[0], -1) && near_(w.spin[5], 7));
             CHECK(wheels::sampleSteer(wl->tracks[0], 1.f, steer) && near_(steer, 0));
             CHECK(wl->tracks[0].damage.size() == 2 && wl->tracks[0].damageAt(0.5f)->bits == 0);
             const DamageKey* dk = wl->tracks[0].damageAt(1.5f);
             CHECK(dk && dk->bits == ((1u << 2) | (1u << 9) | (1u << 18) | (1u << 24)) && near_(dk->dirt, 0.4f));
+            CHECK(dk && near_(dk->dmg, 0.35f) && near_(dk->cond, 0.6f) && near_(dk->deform, 0.12f) && near_(dk->body, 350.f) && near_(dk->engine, 800.f));  // build 104: the vehicle's own state through the file
+            CHECK(dk && dk->nParts == 2 && dk->parts[0].id == 0xABCD1234u && near_(dk->parts[0].ratio, 0.5f) && dk->parts[1].id == 0x99u && near_(dk->parts[1].ratio, 0.25f));
+            const DamageKey* dk0 = wl->tracks[0].damageAt(0.5f);
+            CHECK(dk0 && near_(dk0->cond, -1.f) && dk0->nParts == 0);  // a key of the old fields keeps its defaults through the file too
         }
         deleteClip("selftest wheels");
     }

@@ -46,7 +46,10 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 103";  // said in the log at start, to tell the builds apart
+uint32_t joaat(const char* s);  // the game's name hash, as every native that takes a name by hash wants it (task 7, build 104)
+extern const char* const kPartWords[];  // candidate names and types of a vehicle's parts: the game knows its parts under names (VI_GET_VEHICLE_PART_ID_FROM_NAME, VI_GET_VEHICLE_PARTS_OF_TYPE), so these words are asked of both until the game has said which it knows; the probe's lines say what answered, and the list grows from there
+constexpr int kPartWordCount = 22;
+constexpr const char* kBuild = "1.0 + diagnostics 104";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -79,6 +82,7 @@ struct Config {
     bool wheelDust = true;       // dust, dirt, sand, grass and spray from the recorded wheel slip (a cosmetic addition to wheels)
     bool recordDamage = true;    // vehicles' condition — windows, tyres, broken doors, siren, dirt — read while recording (task 7)
     bool playDamage = true;      // the recorded condition is put on the stand-in cars on playback (task 7)
+    bool playParts = false;      // build 104: and the hurt parts by their ids, through VI_SET_VEHICLE_PART_DAMAGE — off until "probehurt" has said in game that the call takes its last two unnamed arguments (ViceHook's dictionary leaves them unnamed); the whole body/engine health goes with playDamage
     bool weapons = false;        // what people hold is recorded and put into their stand-ins' hands on playback (experimental)
     bool garmentBind = true;     // on playback a bone the recording has no counterpart for is posed as the model rests, not by the game's own animation (which stretches clothes and hair)
     bool frozenWorld = false;    // an experiment: while a clip plays the world creeps (its time at a thousandth), as in the idle editor; the actors are placed and posed by the recording anyway

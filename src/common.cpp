@@ -292,3 +292,21 @@ V3 eulerFromQuat(Quat q) {
     if (std::abs(f.z) > 0.9999f) return {pitch, 0, std::atan2(r.y, r.x)};
     return {pitch, std::atan2(-r.z, u.z), std::atan2(-f.x, f.y)};
 }
+
+// The game's name hash (task 7, build 104): what VI_GET_VEHICLE_PART_ID_FROM_NAME and VI_GET_VEHICLE_PARTS_OF_TYPE
+// take as the name or type of a part. The words themselves are in common.h (kPartWords).
+uint32_t joaat(const char* s) {
+    uint32_t h = 0;
+    for (; *s; s++) {
+        h += (uint8_t)*s;
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    h += h << 15;
+    return h;
+}
+const char* const kPartWords[] = {"bumper", "bonnet", "hood", "boot", "trunk", "door", "fender", "quarter", "roof", "windshield",
+                                  "window", "mirror", "headlight", "taillight", "wheel", "wing", "grille", "splash_guard", "exhaust",
+                                  "chassis", "engine", "body"};

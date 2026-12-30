@@ -329,6 +329,15 @@ static void command(const std::string& line) {
         if (i >> on) { g_cfg.probeNatives = on != 0; logf("the vehicle-damage natives probes %s (build 99's diagnostics over the natives ViceHook's dictionary found)", on ? "on" : "off"); }
         scene::reprobe();
     }
+    else if (c == "probehurt") {  // build 104: the condition A/B on up to 4 world cars — store, hurt the body health, restore, read everything before/after; says whether VI_RESTORE_VEHICLE_CONDITION takes the damage back
+        scene::hurtProbe();
+    }
+    else if (c == "parts") {  // build 104: the recorded part damages by their ids on playback (VI_SET_VEHICLE_PART_DAMAGE takes two unnamed arguments — off until "probehurt" has verified the family in game)
+        int on = -1;
+        i >> on;
+        g_cfg.playParts = on >= 0 ? on != 0 : !g_cfg.playParts;
+        logf("the hurt parts are put on playback by their ids: %d (recording keeps them from the next recording on, whatever this says)", (int)g_cfg.playParts);
+    }
     else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; if (on) pose::rateStatus(); logf("the animation of the eight people on stage nearest the camera asked to be updated every tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it: %d (jrate says how often each is posed)", on != 0); }
     else if (c == "lodafter") { int on = 0; i >> on; g_cfg.lodAfter = on != 0; logf("the LOD made 0 where the engine hands it to the skeleton: %d", on != 0); }
     else if (c == "gtrace") { std::string a; float t = 3; i >> a >> t; lod::guardTrace(strtoull(a.c_str(), nullptr, 16), t); }
