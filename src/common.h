@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 97";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 98";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -118,7 +118,7 @@ struct Config {
     bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording
     bool liveTime = true;          // the world's time goes on while the editor is open, on pause too: the living world is kept out by the sweep instead (as Redemption Editor keeps it: removed, new spawns denied). 0: time creeps at a thousandth, and hair and cloth, which are worked out from the game's time, stay where they were while the bodies go by the recording (seen in game, 2026-12-23)
     float vehicleLod = 0;          // an experiment: SET_VEHICLE_LOD_MULTIPLIER on the clip's vehicles (their people in the seats drawn from farther?); 0: the game's own
-    bool clearWorld = false;      // build 97: off — the street's own life is NOT deleted any more. hideOthers() hides and freezes it while a clip is on stage and leave() shows and unfreezes it again, so the world is as it was after the editor (the deletions killed the traffic for a while and brought a parked car back seconds late, the user 30.12). On: the old deleting sweep (A/B)
+    bool clearWorld = true;       // build 98: back on by the user's word — the street's own life IS deleted while a clip is on stage (reliable: nothing of the world is left to flicker through). The flicker it used to come with (a deleted car respawned by the population, shown until the next sweep) is closed two ways: the densities are 0 every frame while a clip is on stage (nospawn), so nothing respawns into the picture, and what hideOthers() keeps holds it with alpha 0, which the game's showing again does not reset. Off: only the hiding (A/B)
     bool nativeSeat = true;        // a person the recording has in a vehicle is put into that seat of the clip's vehicle, and the game animates it there (hair and cloth with it)
     bool adoptPeople = true;      // a person recorded that is still there, alive and as it was, plays itself; off: one is made for it, dressed as it was
     bool adoptObjects = true;      // a loose thing recorded that is still there plays itself (moved as the recording has it, put back after); off: one is made for it

@@ -927,7 +927,10 @@ void leave() {
         uint32_t s;
         if (!slotOf(h.pool, h.p, &s) || s != h.slot || h.p == g_me) continue;
         call(N::FREEZE_ENTITY, h.h, false);
-        if (h.seen) call(N::SET_ENTITY_VISIBLE, h.h, true);
+        if (h.seen) {
+            call(N::SET_ENTITY_ALPHA, h.h, 255.f, false);  // build 98: the alpha 0 of the hiding comes off with the visibility
+            call(N::SET_ENTITY_VISIBLE, h.h, true);
+        }
     }
     g_hidden.clear();
     if (g_cam) {
@@ -1086,6 +1089,10 @@ static void hideOthers() {
                 bool seen = call<bool>(N::IS_ENTITY_VISIBLE, h);
                 g_hidden.push_back({e, s, pl, h, seen});
                 call(N::FREEZE_ENTITY, h, true);
+                // Build 98: alpha 0 as well as not visible — the game shows some of the world's own again now and then, and a
+                // body only "not visible" is back in the picture for the frame between its showing and our next tick (the parked
+                // car the user saw flickering, 30.12); alpha the game's showing again does not reset, so nothing of it can flash.
+                call(N::SET_ENTITY_ALPHA, h, 0.f, false);
                 if (seen) { g_newSeen++; countNear(e, pl); call(N::SET_ENTITY_VISIBLE, h, false); }
                 continue;
             }
@@ -1095,6 +1102,7 @@ static void hideOthers() {
             countNear(e, pl);
             g_hidden[i->second].seen = true;
             call(N::FREEZE_ENTITY, h, true);
+            call(N::SET_ENTITY_ALPHA, h, 0.f, false);
             call(N::SET_ENTITY_VISIBLE, h, false);
         }
     if (verify && (remade || noHandle || shown)) logf("the world's own life: %d handles made anew, %d of the world's without a handle, %d hidden ones the game had shown again (hidden anew)", remade, noHandle, shown);
