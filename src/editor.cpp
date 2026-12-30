@@ -189,6 +189,7 @@ static void command(const std::string& line) {
         logf("= %llX", r[0]);
     }
     else if (c == "wheels") { std::string n; i >> n; scene::dumpWheels(n); }
+    else if (c == "wspin") { int on = 1; i >> on; g_cfg.spinWheels = on != 0; logf("the wheel component is written on playback: %d (off: the recorded pose of the wheels is played again, as before build 94 — the A/B of the wheel noise)", (int)g_cfg.spinWheels); }  // build 102: the config's [playback] wheels had no command; "playback.wheels=0" typed into dev.txt was silently ignored
     else if (c == "nosettle") i >> scene::testNoSettle;
     else if (c == "restage") scene::restage();
     else if (c == "strays") scene::logStrays();
@@ -260,7 +261,12 @@ static void command(const std::string& line) {
     else if (c == "obj") { std::string k; i >> k; diag::spawnObject(strtoull(k.c_str(), nullptr, 16)); }
     else if (c == "diag") { int on = 1; i >> on; g_cfg.diagnostics = on != 0; logf("diagnostics %s", on ? "on" : "off"); }
     else if (c == "gbind") { int on = 1; i >> on; g_cfg.garmentBind = on != 0; logf("garments without a counterpart: %s", on ? "posed as the model rests" : "left to the game"); }
-    else if (c == "doors") diag::doors();
+    else if (c == "doors") {  // build 102: with a 0 or 1 it turns the recording and playback of the doors on or off (the flag the config's [recording] doors holds); bare, the diagnostic of the player's vehicle
+        int on = -1;
+        i >> on;
+        if (on >= 0) { g_cfg.doors = on != 0; logf("the vehicles' doors %s (recorded from the next recording on, and opened again on playback)", on ? "are recorded and played" : "are left to the game"); }
+        else diag::doors();
+    }
     else if (c == "door") { int n = 0; i >> n; diag::door(n); }
     else if (c == "unstick") scene::letGo();
     else if (c == "hold") { float s = 3; i >> s; diag::hold(s); }
@@ -351,6 +357,7 @@ static void command(const std::string& line) {
         logf("info: player %.2f %.2f %.2f, camera %.2f %.2f %.2f, t %.2f, presents %llu, pose calls %u read %u written %u, %s", p.x, p.y, p.z, s.cam.pos.x, s.cam.pos.y, s.cam.pos.z, s.t,
              render::presents.load(), pose::calls.load(), pose::captured.load(), pose::replayed.load(), scene::status().c_str());
     }
+    else logf("the command '%s' is not known; nothing was done (the config keys are set in config.ini and read at the start, not typed as commands)", c.c_str());  // build 102: an unknown line used to pass in silence — "playback.wheels=0" typed into dev.txt looked like a command that did nothing
 }
 static void devCommands() {
     static double next;
