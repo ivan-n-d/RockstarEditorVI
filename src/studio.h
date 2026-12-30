@@ -27,6 +27,7 @@ bool complete();  // what is in the picture now is there, dressed and in full de
 struct Mine { uint64_t model = 0; car::Look look; };
 const Mine& myCar();  // the car the player was in, or the nearest, when the editor was opened
 std::string spent(int ticks);
+std::string worldCounts();       // build 101: what the game holds around the clip, for the rate line (the FPS that sinks to a flat ~15 after minutes of work was not visible from our own ms)
 extern bool testNoPose, testNoSettle;
 void logStrays();
 void logDupes();              // the dev command "dupes": people of the street that stand within 0.6 m of a person on stage, and their look  // tests

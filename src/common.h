@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 100";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 101";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -115,6 +115,7 @@ struct Config {
     bool seatPose = true;          // build 97: locked in — the seated body goes on with the recording's pose (Vice Editor's SeatedPoses=1 always): no jump into the game's seat animation at the end of a getting in, no jerk of a body that sits from the first frame. Off: "seatpose 0" (A/B)
     bool probeNatives = true;      // build 99: the guarded probes over the vehicle-damage natives ViceHook's name dictionary found read once over every vehicle on stage and go to the log as "probe99:" lines — only reads, plus one store/restore of the condition (a no-op); docs/research/vicehook-038-natives-review.md. Off: "probe99 0"
     bool probeRoundtrip = true;    // the store/restore half of those probes; off: the probes read only
+    int migratedTo = 0;            // build 101: up to which build this config.ini was brought to its defaults. A file of an earlier build pinned them (the three sessions of 30.12 ran with actor_freeze=1, seat_pose=0, no_spawn=0, actor_cloth=0 — the builds 97–99 never took effect there); the keys that go with a build are put back to their defaults once, logged, with a copy of the file before it as config.ini.bak
     bool tiltFix = false;          // the test "tilt" (build 87): the turn the engine takes off a stand-in's matrix (it keeps it upright) is given to the bones that hang off the entity, so a lying body is drawn as recorded. May be turned on while a clip is looked at
     bool noSpawn = true;           // build 97: on — while a clip is on stage the densities of the street's people and vehicles are 0 for every frame: nothing of the street spawns into the picture (the sweep used to have to take it away twice a second, each pass a long frame of the game). Off: "nospawn 0"
     bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording

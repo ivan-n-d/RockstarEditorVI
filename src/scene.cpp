@@ -1123,6 +1123,15 @@ std::string spent(int ticks) {
     for (double& s : g_spent) s = 0;
     return b;
 }
+std::string worldCounts() {  // build 101, for the rate line: the game's own world around the clip, and how many of the clip's cars on stage are solid for pending glass. The FPS that sinks to a flat ~15 after minutes of work (ses1 at 06:57, ses2 at 07:13; our ticks light through it) was not visible from our own ms — with these counts one can tell whether the scene grows with the sink
+    int cars = 0, peds = 0, solid = 0;
+    for (uintptr_t v : live(Pool::Vehicle)) cars++;
+    for (uintptr_t e : live(Pool::Ped)) peds++;
+    for (auto& a : g_actors) if (a.pool == Pool::Vehicle && a.here && (a.glass || a.glassTick >= 0)) solid++;
+    char b[128];
+    snprintf(b, sizeof b, "; world cars %d, peds %d; of the clip's cars on stage %d solid for glass", cars, peds, solid);
+    return b;
+}
 void idle() {
     if (!g_open) return;
     hideHud = true;
@@ -1277,12 +1286,13 @@ constexpr uint32_t kInSteering = 0x74D5E091, kInThrottle = 0xEA0151DC, kInBrake 
 int g_probeFaults = 0;
 }  // namespace
 
-static void probeVehicle(Actor& a) {
-    if (!g_cfg.probeNatives || a.probed || !a.here || !a.ptr || g_probeFaults > 8) return;
-    a.probed = true;
-    Ent h = handleOf(a.ptr);
-    if (!h) return;
-    char b[192];
+// Build 101 (S8, the user: "probe99 wasn't working in the live world"): what is probed is not only a car of the clip but any one — the
+// same reads, the same guards; the world's cars are found by live(Pool::Vehicle) as logCars() does and named by their model hash. The
+// probes over the vehicles of the sessions of 30.12 (all three logs) never faulted, but every one answered damage 0: the clip's cars are
+// made new on stage, so there was nothing to read. A world car that has been crashed is what tells which of these natives answer for real.
+static void probeEnt(Ent h, const char* what, int id, uint64_t model) {
+    if (!g_cfg.probeNatives || g_probeFaults > 8) return;
+    char b[224];
     __try {
         float dmg = -1.f, cond = -1.f, deform = -1.f;
         int wheels = -1;
@@ -1293,7 +1303,10 @@ static void probeVehicle(Actor& a) {
         if (nativeHandler(kPWheelCount)) wheels = call<int>(kPWheelCount, h);
         if (nativeHandler(kPWheelsBreak)) canBreak = call<bool>(kPWheelsBreak, h);
         if (nativeHandler(kPTyreMissing)) tyreMiss = call<bool>(kPTyreMissing, h);
-        snprintf(b, sizeof b, "probe99: vehicle %d: damage %.3f condition %.3f deformation %.3f wheels %d canBreak %d tyreMissing %d", a.track, dmg, cond, deform, wheels, (int)canBreak, (int)tyreMiss);
+        if (model)
+            snprintf(b, sizeof b, "probe99: %s %d (model %016llX): damage %.3f condition %.3f deformation %.3f wheels %d canBreak %d tyreMissing %d", what, id, (unsigned long long)model, dmg, cond, deform, wheels, (int)canBreak, (int)tyreMiss);
+        else
+            snprintf(b, sizeof b, "probe99: %s %d: damage %.3f condition %.3f deformation %.3f wheels %d canBreak %d tyreMissing %d", what, id, dmg, cond, deform, wheels, (int)canBreak, (int)tyreMiss);
         logf(b);
         int seen = 0;
         if (nativeHandler(kPPartRatio))
@@ -1316,16 +1329,22 @@ static void probeVehicle(Actor& a) {
             logf("probe99:   control inputs: steering %d cell %016llX, throttle %d cell %016llX, brake %d cell %016llX", (int)s, (unsigned long long)o1[0], (int)t, (unsigned long long)o2[0], (int)br, (unsigned long long)o3[0]);
         }
         if (g_cfg.probeRoundtrip && nativeHandler(kPStoreCond)) {
-            uint32_t id = call<uint32_t>(kPStoreCond, h);
+            uint32_t id2 = call<uint32_t>(kPStoreCond, h);
             bool ok = false;
-            if (id && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)id, 0);
-            if (id && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)id);
-            logf("probe99:   condition roundtrip: stored %u, restored %d, the record taken away again", id, (int)ok);
+            if (id2 && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)id2, 0);
+            if (id2 && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)id2);
+            logf("probe99:   condition roundtrip: stored %u, restored %d, the record taken away again", id2, (int)ok);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_probeFaults++;
-        logf("probe99: vehicle %d: a probe faulted (0x%08X); the rest of the run asks nothing of them", a.track, GetExceptionCode());
+        logf("probe99: %s %d: a probe faulted (0x%08X); the rest of the run asks nothing of them", what, id, GetExceptionCode());
     }
+}
+static void probeVehicle(Actor& a) {
+    if (a.probed || !a.here || !a.ptr) return;
+    a.probed = true;
+    Ent h = handleOf(a.ptr);
+    if (h) probeEnt(h, "vehicle", a.track, 0);
 }
 
 // A vehicle's condition as recorded (task 7; Vice Editor's applyVehicleState/breakGlass): tyres burst and doors come off at once;
@@ -1418,10 +1437,23 @@ static void keepCar(Actor& a, const Track& tr, float t, float far_) {
     if (a.here && a.ptr) probeVehicle(a);  // build 99: the vehicle-damage natives read once over it
 }
 
-void reprobe() {  // the dev command "probe99": the probes run again over the vehicles on stage now
+void reprobe() {  // the dev command "probe99": the probes run again over the vehicles on stage now, and over the world's cars (build 101)
     int n = 0;
     for (auto& a : g_actors) if (a.probed) { a.probed = false; n++; }
     logf("probe99: %d vehicle%s to be probed again on the coming ticks", n, n == 1 ? "" : "s");
+    if (!g_cfg.probeNatives || g_probeFaults > 8) return;
+    int w = 0;
+    for (uintptr_t v : live(Pool::Vehicle)) {  // the street's own cars: read-only and guarded as the rest; a car of the clip the tick probes itself
+        if (w >= 16 || g_probeFaults > 8) break;
+        Ent h = handleIfAny(v);
+        if (!h) continue;
+        bool onStage = false;
+        for (auto& a : g_actors) if (a.here && a.ptr && handleOf(a.ptr) == h) { onStage = true; break; }
+        if (onStage) continue;
+        probeEnt(h, "world car", w, modelOf(v));
+        w++;
+    }
+    logf("probe99: %d world car%s read now%s", w, w == 1 ? "" : "s", g_probeFaults > 8 ? " (a fault stopped the run)" : "");
 }
 
 static bool fadingIn();

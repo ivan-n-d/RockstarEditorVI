@@ -449,7 +449,7 @@ static void runTick() {
                 if (g_firstBy[i]) by += (by.empty() ? "" : ", ") + std::string(kTickerNames[i]) + " " + std::to_string(g_firstBy[i]);
                 g_firstBy[i] = 0;
             }
-            logf("rate: %u game frames, %d ticks, %llu presents in %.1f s; %s", f - f0, n, render::presents - p0, now - at, scene::spent(n).c_str());
+            logf("rate: %u game frames, %d ticks, %llu presents in %.1f s; %s%s", f - f0, n, render::presents - p0, now - at, scene::spent(n).c_str(), scene::worldCounts().c_str());
             logf("rate by: %s; frames without a tick: %u in %u runs (the longest run %u); ticks that came %.0f ms or more after the one before: %u (the longest %.0f ms); a tick takes %.2f ms on the average, the longest %.1f ms%s",
                  by.empty() ? "none" : by.c_str(), g_noTick, g_noTickRuns, g_noTickMost, 45.0, g_slow, g_slowMost, g_tickN ? g_tickMs / g_tickN : 0.0, g_tickMost, g_tickMostSweep ? " (with a sweep of the street's life in it)" : " (no sweep in it)");
             g_noTick = g_noTickRuns = g_noTickMost = g_slow = 0;

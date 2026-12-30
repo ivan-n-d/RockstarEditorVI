@@ -162,3 +162,19 @@
 - По S8: ничего присылать не нужно — строки `probe99:` я читаю сам в `mods\RockstarEditor\RockstarEditor.log`;
   скажи только, если что-то необычное (зависание/вылет/глюки VISE) или если в `ViceHook.log` наверху нет
   строки `ViceHook 0.38.0`.
+## Сессия на сборке 101 (30.12.2026) — живой мир для S8 и счётчики FPS
+
+Перед стартом: DLL `1.0 + diagnostics 101` (`mods\RockstarEditor.dll`).
+
+- **Миграция config.ini (автоматически, один раз):** вверху лога строка
+  `config.ini migrated to the defaults of build 97 ...` и файл `config.ini.bak` рядом с конфигом — копия
+  до миграции. Это первый прогон unfrozen-модели (`actor_freeze=0, seat_pose=1, no_spawn=1,
+  actor_cloth=1`): снова смотри дёрганье/стабильность лежащих тел (S1). Что-то не так — значения из
+  `.bak` обратно (или Settings).
+- **S8:** сядь в повреждённую машину или подожди рядом с битой (можно разбить свою), в живом мире введи
+  `probe99` — в логе строки `probe99: world car N (model ...):` с damage/parts/deformation/roundtrip.
+  Присылать не нужно — прочитаю сам; скажи только если что-то зависнет/вылетит.
+- **FPS:** проигрывай клип ≥5 минут без команд. Строка `rate:` теперь кончается на
+  `world cars N, peds M; of the clip's cars on stage K solid for glass`. Если просадка до ~15 fps
+  повторится — запомни время и продолжай по A/B-плану в `build-101.md` (`damage 0` → `wheel_dust 0` →
+  сравнение с `actor_freeze=1`).

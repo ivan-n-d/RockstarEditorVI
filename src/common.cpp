@@ -158,6 +158,7 @@ template <class F> static void fields(F f) {
     f("dev", "diagnostics", g_cfg.diagnostics);
     f("dev", "console", g_cfg.console);
     f("dev", "console_port", g_cfg.consolePort);
+    f("config", "migrated_to", g_cfg.migratedTo);
 }
 static bool readIni(const char* s, const char* k, std::string& out) {
     wchar_t b[1024];
@@ -193,6 +194,18 @@ void saveConfig() {
 }
 void loadConfig() {
     fields(Rd{});
+    if (g_cfg.migratedTo < 101) {  // build 101: a file of an earlier build pinned its defaults — the three sessions of 30.12 ran with actor_freeze=1, seat_pose=0, no_spawn=0, actor_cloth=0 and the builds 97–99 never took effect there (test-results-30-12-build99.md). These four keys go back to the defaults of build 97; once, logged, with a copy of the file before it
+        std::error_code ec;
+        auto p = iniPath();
+        std::filesystem::copy_file(p, std::filesystem::path(p).parent_path() / L"config.ini.bak", std::filesystem::copy_options::skip_existing, ec);
+        logf("config.ini migrated to the defaults of build 97 (a file of an earlier build pinned them; the sessions of 30.12 ran with those): actor_freeze %d -> 0, seat_pose %d -> 1, no_spawn %d -> 1, actor_cloth %d -> 1%s",
+             (int)g_cfg.actorFreeze, (int)g_cfg.seatPose, (int)g_cfg.noSpawn, (int)g_cfg.actorClothFeed, ec ? "" : "; the file before it is config.ini.bak");
+        g_cfg.actorFreeze = false;
+        g_cfg.seatPose = true;
+        g_cfg.noSpawn = true;
+        g_cfg.actorClothFeed = true;
+        g_cfg.migratedTo = 101;
+    }
     g_cfg.poseRate = std::clamp(g_cfg.poseRate, 5.f, 120.f);
     g_cfg.maxPeds = std::clamp(g_cfg.maxPeds, 1, 60);
     g_cfg.maxVehicles = std::clamp(g_cfg.maxVehicles, 1, 150);

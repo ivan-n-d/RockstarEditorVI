@@ -25,7 +25,7 @@
 | **8.** Одежда дублёров в другой сессии игры | `task-08-clothes-keys.md` |
 | **7.** Захват повреждений автомобилей | `task-07-vehicle-damage.md` |
 | Сборки 89–96: дёрганье, `aloose`, колёса T7, повреждения машин, `acloth`/`vlod` | `build-89.md`, `build-90.md`, `build-93.md`, `build-94.md`, `build-95.md`, `build-96.md` |
-| **Результаты сессий 30.12 (сборки 97–99) и сборка 100 (end-of-ragdoll подброс)** | `test-results-30-12-build99.md`, `build-97.md`–`build-100.md` |
+| **Результаты сессий 30.12 (сборки 97–99), сборки 100–101 (end-of-ragdoll подброс; probe99 в живом мире, миграция config.ini)** | `test-results-30-12-build99.md`, `build-97.md`–`build-101.md` |
 | Исходники Vice Editor и переносимые решения | `vice-editor-source.md` |
 | Офлайн-инструменты и dev-команды | `tools.md` |
 | VISE, ViceHook, Luau и возможная интеграция | `vise.md`, `vise-plan.md` |
