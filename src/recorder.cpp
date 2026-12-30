@@ -2,15 +2,18 @@
 // rate their bodies, plus the game's sound.
 #include "studio.h"
 #include "lod.h"
+#include "face.h"
+#include "wheels.h"
 #include <thread>
 #include <unordered_map>
 #include <numeric>
 
 namespace rec {
 using namespace game;
-struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; bool inView = false, asked = false, bone = false, wornAsked = false;
+struct Live { int track; uintptr_t ptr; uint32_t slot; Pool pool; int pose; float moved, posed, away; float wheelHold = 0; bool inView = false, asked = false, bone = false, wornAsked = false;
     float rootZ[2] = {}, rootT[2] = {};  /* the root's height in the world in the two frames captured before, and their times */ int rootHas = 0;  /* how many of them there are */ bool saidAfter = false; int holes = 0, holeSaid = 0;  /* holes of the capture mended: a key's pose that did not go with its place */
-     int bare = 0; lod::View lod; pose::Frame last; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain
+     int bare = 0; lod::View lod; pose::Frame last;
+     uint32_t winBase = 0, condBits = 0; bool condHas = false; float condDirt = -1.f; };  // when it last moved, its body was asked for; from the camera; in its picture; what it wears was asked for; a skeleton was seen of it, and how often one was asked for in vain; a vehicle's condition as recorded (task 7)
 struct PedStat {  // what became of a person's poses (the log)
     uint32_t asked = 0, got = 0, askedInView = 0, gotInView = 0, noSkeleton = 0;
     double ticks = 0, inView = 0;
@@ -39,11 +42,12 @@ static std::unordered_map<uintptr_t, float> g_noBone;
 static constexpr int kBareAsks = 20;
 
 static std::vector<audio::Cut> g_cuts;
-static double g_start, g_lastTick, g_lastScan, g_lastPose, g_lastLights, g_lastHand, g_lastWreck, g_lastState;
+static double g_start, g_lastTick, g_lastScan, g_lastPose, g_lastLights, g_lastHand, g_lastWreck, g_lastState, g_lastWheel, g_lastSteer, g_lastHurt;
 static float g_t;
 static bool g_wantStart;
 static int g_wantStop;  // 1 save, 2 throw away
 static pose::Frame g_frame;
+static face::Recorder g_faces;  // the people's faces of the recording, keyed by track (task 2а, Vice Editor's RecordFaces)
 static std::atomic<int> g_saving{0};
 // particle effects (ptx.cpp): the keyed family's rules still going, with the clip's effect each is; how many were out of reach and over the list
 static std::vector<std::pair<size_t, ptx::Caught>> g_living;
@@ -73,6 +77,7 @@ static void begin() {
     g_live.clear();
     g_stat.clear();
     g_objs.clear();
+    g_faces.clear();
     g_objWas.clear();
     g_lastObj = 0;
     g_objByCar = g_objByMe = 0;
@@ -86,7 +91,7 @@ static void begin() {
     g_living.clear();
     g_fxFar = g_fxFull = 0;
     g_start = g_lastTick = nowSec();
-    g_lastScan = g_lastPose = g_lastLights = g_lastWreck = g_lastState = 0;
+    g_lastScan = g_lastPose = g_lastLights = g_lastWreck = g_lastState = g_lastWheel = g_lastSteer = g_lastHurt = 0;
     if (g_cfg.recordAudio) audio::startCapture();
     render::requestThumbnail();
     fx::record(g_cfg.explosions);  // what explodes from now on is the clip's
@@ -293,6 +298,12 @@ static void finish(bool save) {
     auto sound = std::make_shared<audio::Pcm>(audio::stopCapture());
     if (!save || g_t < 0.5f) { logf("recording thrown away"); notify(save ? "Recording too short: not saved" : "Recording cancelled"); return; }
     c->duration = g_t;
+    c->faces = g_faces.tracks();  // the faces of the recording, by track (task 2а)
+    if (g_cfg.recordFaces) {  // what became of them (as Vice Editor's log does)
+        int moving = 0;
+        for (const auto& k : c->faces) moving += k.t.size() > 2;
+        logf("faces: %zu recorded, %zu of them moving; %s", c->faces.size(), moving, face::describe().c_str());
+    }
     if (g_cfg.diagnostics)
         for (size_t i = 0; i < c->tracks.size(); i++) {  // what became of each person's poses
             const Track& t = c->tracks[i];
@@ -370,6 +381,23 @@ static void finish(bool save) {
         size_t seated = 0;
         for (const auto& t : c->tracks) seated += t.type == 0 && !t.states.empty() && t.states.back().state == kInVehicle;
         logf("people's doings: %zu tracks keep them, %zu end in a vehicle", std::count_if(c->tracks.begin(), c->tracks.end(), [](const Track& t) { return !t.states.empty(); }), seated);
+    }
+    if (g_cfg.diagnostics && g_cfg.recordWheels) {
+        size_t cars = 0, keys = 0, steer = 0;
+        for (const auto& t : c->tracks)
+            if (t.type == 1 && (!t.wheels.empty() || !t.steer.empty())) { cars++; keys += t.wheels.size(); steer += t.steer.size(); }
+        logf("wheels: %zu of %zu vehicles keep a direct state, %zu wheel keys and %zu steering keys; it does not depend on what the player looked at", cars, c->vehicles, keys, steer);
+    }
+    if (g_cfg.diagnostics && g_cfg.recordDamage) {
+        size_t cars = 0, keys = 0, damaged = 0;
+        for (const auto& t : c->tracks)
+            if (t.type == 1 && !t.damage.empty()) {
+                cars++;
+                keys += t.damage.size();
+                for (const auto& d : t.damage)
+                    if (d.bits & 0x00FFFFFFu) { damaged++; break; }
+            }
+        logf("condition: %zu of %zu vehicles keep one (%zu keys), %zu had damage bits; it does not depend on what the player looked at", cars, c->vehicles, keys, damaged);
     }
     if (g_cfg.outfits) logf("what they wore: the game kept it for %d people, gave none for %d", g_outfits, g_noOutfit);
     logf("what they wore, piece by piece (keys, good in any session): %d people with keys, %d keys; %d pieces the game gave no key for", g_wornPeople, g_wornKeys, g_noKey);
@@ -521,6 +549,13 @@ void tick() {
     if (stateTime) g_lastState = g_t + 1e-6;
     bool wreckTime = g_t - g_lastWreck > 0.25 || g_lastWreck == 0;  // whether a vehicle is a wreck from now on, four times a second
     if (wreckTime) g_lastWreck = g_t + 1e-6;
+    bool hurtTime = g_cfg.recordDamage && (g_t - g_lastHurt > 0.25 || g_lastHurt == 0);  // a vehicle's condition four times a second (task 7)
+    if (hurtTime) g_lastHurt = g_t + 1e-6;
+    bool wheelTime = g_cfg.recordWheels && (g_t - g_lastWheel > 0.1 || g_lastWheel == 0);  // each wheel ten times a second
+    if (wheelTime) g_lastWheel = g_t + 1e-6;
+    bool steerTime = g_cfg.recordWheels && (g_t - g_lastSteer > 0.25 || g_lastSteer == 0);  // the driver's input four times a second
+    if (steerTime) g_lastSteer = g_t + 1e-6;
+    Ent playerCar = localPed() ? call<Ent>(N::GET_VEHICLE_PED_IS_USING, handleOf(localPed()), false) : Ent{};
     // the poses of the last frame and the places it was drawn at belong together
     for (size_t i = 0; i < g_live.size();) {
         Live& l = g_live[i];
@@ -546,6 +581,82 @@ void tick() {
                 bool keep = t.door.empty() || t.door.back().n != k.n;
                 for (int i = 0; i < 8 && !keep; i++) keep = std::abs(t.door.back().ratio[i] - k.ratio[i]) > 0.01f;
                 if (t.door.empty() || keep || g_t - t.door.back().t > 2) t.door.push_back(k);
+            }
+        }
+        if (t.type == 1 && hurtTime) {  // task 7: the vehicle's condition — windows, tyres, broken doors, siren, dirt; read as Vice Editor's recordVehicle does, on change only. A window already not intact when the car is first seen is missing or rolled down, not broken (an undamaged car read 0x3C there); only ones that break during the clip are kept
+            static int hurtNatives = -1;
+            if (hurtNatives < 0) {
+                hurtNatives = nativeHandler(N::WINDOW_INTACT) && nativeHandler(N::TYRE_BURST) && nativeHandler(N::NUMBER_OF_VEHICLE_DOORS) && nativeHandler(N::SIREN_ON) && nativeHandler(N::DIRT_GET) ? 1 : 0;
+                if (!hurtNatives && g_cfg.diagnostics) logf("vehicle condition: a native of it is not in this build (windows/tyres/doors/siren/dirt); nothing will be kept");
+            }
+            Ent h = handleOf(l.ptr);
+            if (hurtNatives == 1 && h) {
+                uint32_t win = 0;
+                for (int w = 0; w < 8; w++)
+                    if (!call<bool>(N::WINDOW_INTACT, h, w)) win |= 1u << w;
+                if (!l.condHas) l.winBase = win;
+                uint32_t bits = win & ~l.winBase;
+                int nd = call<int>(N::NUMBER_OF_VEHICLE_DOORS, h);
+                for (int d = 0; d < nd && d < 8; d++)
+                    if (call<bool>(N::VEHICLE_DOOR_BROKEN, h, d)) bits |= 1u << (16 + d);
+                for (int i = 0; i < 8; i++)
+                    if (call<bool>(N::TYRE_BURST, h, i, false)) bits |= 1u << (8 + i);
+                if (call<bool>(N::SIREN_ON, h)) bits |= 1u << 24;
+                float dirt = call<float>(N::DIRT_GET, h);
+                if (!std::isfinite(dirt)) dirt = l.condHas ? l.condDirt : 0.f;
+                if (!l.condHas || bits != l.condBits || std::abs(dirt - l.condDirt) > 0.02f) {
+                    if (t.damage.size() < 10000) {
+                        t.damage.push_back({g_t, bits, dirt});
+                        if (g_cfg.diagnostics && t.damage.size() == 1) logf("vehicle %d: its condition kept from %.2f s on (bits %08X, dirt %.2f)", l.track, g_t, bits, dirt);
+                    }
+                    l.condHas = true;
+                    l.condBits = bits;
+                    l.condDirt = dirt;
+                }
+            }
+        }
+        if (t.type == 1 && steerTime) {  // the driver's input, as a track rather than a rarely evaluated wheel bone
+            Ent h = handleOf(l.ptr);
+            if (h) {
+                float value = wheels::steeringAngle(h);
+                if (t.steer.empty() || std::abs(t.steer.back().value - value) > 0.005f || g_t - t.steer.back().t > 1.f) {
+                    if (t.steer.size() < 100000) t.steer.push_back({g_t, value});
+                }
+            }
+        }
+        if (t.type == 1 && wheelTime) {  // read the component directly: a distant car's pose job may not run at all
+            Ent h = handleOf(l.ptr);
+            float angle[wheels::kMaxWheels], spin[wheels::kMaxWheels];
+            int n = h ? wheels::read(h, angle, spin) : 0;
+            if (n > 0) {
+                bool own = h == playerCar;
+                if (!own) {  // other cars: every moving one, and a moment longer after a slip (burnouts and locked brakes)
+                    float r = wheels::radius(h), ground = call<float>(N::GET_ENTITY_SPEED, h), slip = 0.f;
+                    for (int k = 0; k < std::min(n, 4); ++k) slip = std::max(slip, std::abs(std::abs(spin[k]) * r - ground));
+                    if (r > 0.f && slip > 3.f) l.wheelHold = g_t + 0.3f;
+                    bool moving = ground > 0.5f;
+                    if (!moving && slip <= 3.f && g_t > l.wheelHold) n = 0;
+                }
+            }
+            if (n > 0) {
+                WheelKey k;
+                k.t = g_t;
+                for (int j = 0; j < wheels::kMaxWheels; ++j) k.spin[j] = spin[j];
+                if (t.wheels.empty()) {
+                    for (int j = 0; j < wheels::kMaxWheels; ++j) k.angle[j] = angle[j];
+                } else {
+                    const WheelKey& previous = t.wheels.back();
+                    float dt = g_t - previous.t;
+                    for (int j = 0; j < wheels::kMaxWheels; ++j) k.angle[j] = previous.angle[j] - 0.5f * (previous.spin[j] + spin[j]) * dt;
+                }
+                wheels::Springs up;
+                k.suspension = wheels::readSprings(h, up);
+                if (k.suspension)
+                    for (int j = 0; j < wheels::kMaxWheels; ++j) k.springs[j] = wheels::packSpring(up.up[j][0], up.up[j][1]);
+                if (t.wheels.size() < 100000) {
+                    t.wheels.push_back(k);
+                    if (g_cfg.diagnostics && t.wheels.size() == 1) logf("vehicle %d: wheels recorded directly (%d), steering and suspension kept", l.track, n);
+                }
             }
         }
         if (t.type == 1 && wreckTime && t.wrecked < 0) {  // not driveable any more: a wreck from this moment on, made one again on playback
@@ -586,6 +697,10 @@ void tick() {
             if (pose::takeCapture(l.pose, g_frame)) {
                 if (l.pool == Pool::Ped) holdGarments(l, g_frame);
                 t.pose.add(g_t, g_frame);
+                if (g_cfg.recordFaces && l.pool == Pool::Ped) {  // the face with the pose (Vice Editor's RecordFaces, task 2а): the numbers it is shaped from, as the passes read them
+                    static face::Now s_face;
+                    if (face::latest(l.pose, s_face)) g_faces.add(uint16_t(l.track), g_t, s_face);
+                }
                 // A hole of the capture (the user, 2026-12-24: "a hand sticks out of the ground" for a frame as a man is knocked
                 // down). The engine changes the origin of a body a frame before the pose follows when a ragdoll begins (the origin
                 // goes on the ground), and once in a ragdoll the frame held the animation's pose for one key while the origin stayed

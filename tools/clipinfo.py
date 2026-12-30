@@ -56,10 +56,12 @@ def load(path):
         i.v("8s")
         i.vec("fi")
         if ver >= 4:
-            t["doors"] = len(i.vec("f4x8f"))  # DoorKey, 40 bytes: time, count and padding, 8 ratios
-            t["hand"] = i.vec("fI")           # HandKey: from when on, which key is in the hand
+            d = i.vec("f4x8f")     # DoorKey, 40 bytes: time, count and padding, 8 ratios (9 figures each)
+            t["doors"] = len(d) // 9
+            h = i.vec("fI")        # HandKey: from when on, which key is in the hand
+            t["hand"] = list(zip(h[0::2], h[1::2]))
         else:
-            t["doors"], t["hand"] = 0, ()
+            t["doors"], t["hand"] = 0, []
         if ver >= 12:
             t["worn"] = i.vec("12xI")  # what a person wears, piece by piece (build 82): a 12-byte key and a category a piece
         if ver >= 8:  # what a person did: time, state, seat, speed, the track of the vehicle
@@ -86,6 +88,18 @@ def load(path):
         i.vec("Q")
         i.vec("B")
         t.update(layouts=layouts, seg=seg, pose=times)
+        if ver >= 15:
+            w = i.vec("f6f6fIB3x")  # WheelKey, 80 bytes: time, angles, spins, packed springs, suspension (20 figures each)
+            t["wheels"] = len(w) // 20
+            s = i.vec("ff")         # SteerKey: the driver's input
+            t["steer"] = len(s) // 2
+        else:
+            t["wheels"], t["steer"] = 0, 0
+        if ver >= 16:
+            d = i.vec("fIf")        # DamageKey, 12 bytes: time, bits (windows | tyres << 8 | broken doors << 16 | siren << 24), dirt
+            t["damage"] = list(zip(d[0::3], d[1::3], d[2::3]))
+        else:
+            t["damage"] = []
         tracks.append(t)
     bangs = []
     if ver >= 6:  # an explosion: time, place, kind, radius, far distance, two flags (30 bytes)
@@ -99,8 +113,12 @@ def load(path):
         for _ in range(i.v("I")):
             fxs.append(i.v("f3f9fIIifIfBBi"))
     states = [t["states"] for t in tracks]
+    faces = 0
+    if ver >= 14:  # the faces blob (FAC1): its own format, read by the mod; counted and skipped here
+        faces = i.v("I")
+        i.at += faces
     assert i.at == len(f), "stopped %d bytes short of the file's end" % (len(f) - i.at)
-    return dict(name=name, version=ver, duration=duration, peds=peds, vehicles=vehicles, cam=cam, tracks=tracks, bangs=bangs, wrecks=wrecks, states=states, fxs=fxs)
+    return dict(name=name, version=ver, duration=duration, peds=peds, vehicles=vehicles, cam=cam, tracks=tracks, bangs=bangs, wrecks=wrecks, states=states, fxs=fxs, faces=faces)
 
 
 def main():
@@ -109,10 +127,18 @@ def main():
     if "--top" in sys.argv:
         top = int(sys.argv[sys.argv.index("--top") + 1])
     c = load(path)
-    print("%s  version %u  %.1f s  %d people, %d vehicles  %d camera keys  %d explosions  %d wrecks  %d tracks with doings  %d effects" % (c["name"], c["version"], c["duration"], c["peds"], c["vehicles"], len(c["cam"]) // 9, len(c["bangs"]), sum(1 for w in c["wrecks"] if w >= 0), sum(1 for s in c["states"] if s), len(c["fxs"])))
+    wk = sum(t["wheels"] for t in c["tracks"])
+    dk = sum(len(t["damage"]) for t in c["tracks"])
+    print("%s  version %u  %.1f s  %d people, %d vehicles  %d camera keys  %d explosions  %d wrecks  %d tracks with doings  %d effects  %d wheel keys  %d condition keys  faces blob %d B" % (c["name"], c["version"], c["duration"], c["peds"], c["vehicles"], len(c["cam"]) // 9, len(c["bangs"]), sum(1 for w in c["wrecks"] if w >= 0), sum(1 for s in c["states"] if s), len(c["fxs"]), wk, dk, c["faces"]))
     for k, w in enumerate(c["wrecks"]):
         if w >= 0:
             print("  vehicle %d: a wreck from %.2f s on" % (k, w))
+    for k, t in enumerate(c["tracks"]):  # task 7: what condition was kept of each vehicle
+        if not t["damage"]:
+            continue
+        last = t["damage"][-1]
+        bits = last[1]
+        print("  vehicle %d: %d condition keys, last at %.2f s: windows %s, tyres %s, broken doors %s, siren %d, dirt %.2f" % (k, len(t["damage"]), last[0], [i for i in range(8) if (bits >> i) & 1] or "none", [i for i in range(8) if (bits >> (8 + i)) & 1] or "none", [i for i in range(8) if (bits >> (16 + i)) & 1] or "none", (bits >> 24) & 1, last[2]))
     for b in c["bangs"][:12]:
         print("  explosion at %.2f s: kind %d at %.1f %.1f %.1f, radius %.1f, far %.1f, flags %d %d" % (b[0], b[4], b[1], b[2], b[3], b[5], b[6], b[7], b[8]))
     if c["fxs"]:

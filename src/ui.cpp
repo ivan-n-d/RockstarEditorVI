@@ -920,7 +920,7 @@ static void settingsScreen() {
     backdrop();
     header("Settings");
     bool act = !g_pop.on && !binding();
-    Menu m("settings", left(), 176, 700, 18, act);
+    Menu m("settings", left(), 176, 700, 21, act);
     auto keyRow = [&](const char* label, int& k) {
         if (m.row(label, g_binding == &k ? "Press a key..." : keyName(k), false, "Enter, then press the new key. Esc keeps the old one.") == Menu::Enter) { g_binding = &k; g_boundAt = nowSec(); }
     };
@@ -930,6 +930,12 @@ static void settingsScreen() {
     m.number("Recording Distance", g_cfg.radius, 10, 10, 1000, "%.0f m", "Around the camera.");
     m.number("Longest Recording", g_cfg.maxSeconds, 15, 5, 1800, " s", "");
     m.toggle("Record Sound", g_cfg.recordAudio, "The game's sound, for preview and export.");
+    m.toggle("Record Wheels and Steering", g_cfg.recordWheels, "Read each wheel directly, including distant vehicles; clip format version 15.");
+    m.toggle("Turn Wheels on Playback", g_cfg.spinWheels, "Write the engine's wheel component instead of waiting for its rarely evaluated pose.");
+    m.toggle("Wheel Dust", g_cfg.wheelDust, "Cosmetic dust, dirt, sand, grass and spray from the recorded tyre motion.");
+    m.toggle("Record Vehicle Damage", g_cfg.recordDamage, "Windows, tyres, broken doors, siren and dirt of every vehicle, read as Vice Editor reads them; clip format version 16.");
+    m.toggle("Show Vehicle Damage on Playback", g_cfg.playDamage, "Burst the recorded tyres, tear off the recorded doors, break the recorded windows and put the recorded dirt on the stand-in cars.");
+    m.number("Vehicle LOD Multiplier", g_cfg.vehicleLod, 0.5f, 0.f, 4.f, "%.1f", "The engine's detail multiplier of the clip's vehicles (SET_VEHICLE_LOD_MULTIPLIER); 0 leaves them to the game. It goes on the vehicles from then on; the dev command vlod puts it on those already on stage.");
     m.number("Camera Speed", g_cfg.camSpeed, 0.5f, 0.5f, 60, "%.1f m/s", "The free camera. Shift is faster, Alt slower.");
     m.number("Mouse Sensitivity", g_cfg.camSens, 0.1f, 0.1f, 5, "%.1f", "");
     keyRow("Record Key", g_cfg.keyRecord);

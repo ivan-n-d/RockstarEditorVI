@@ -303,11 +303,11 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   at game+0x7BBBC40 (+8, 4 bytes a place), the asset at game+0x7BBC048 (+8, 8 bytes a place); the asset's +0x28 is its list of
   effects, the sorted names at +0x20, the count (u16) at +0x28, the definitions at +0x30 (0x2983BD0, 0x55B39D0). Walked at most once
   a second and kept by definition and name (ptx.cpp).
-- The natives, unnamed in the lists: USE_PARTICLE_FX_ASSET 3DCB22ED5EF24F80 lasts one start; REQUEST_NAMED_PTFX_ASSET
-  43F2B1700D4DCAC4 and HAS_NAMED_PTFX_ASSET_LOADED 6EC70A299A448D0D; at a place AEF262DAD70A4BA1 (the family that ends by itself:
-  nothing comes back) and 98DF1D7AC33CD18C (the keyed family: a handle), both (name, place, turn in radians, scale, invert x, y, z,
-  a cell that is not read, seed), 11 cells; REMOVE_PARTICLE_FX 863676D6BA6A670A (handle, false) sets the flag of the handle's record
-  (0x2985450); DOES_PARTICLE_FX_LOOPED_EXIST 9E1770D5622A500A (handle). Both start cores test what they get (0x108D5B0 the definition
+- The natives, named in the VISE native-map catalog (see `tools/names.py --native`): `GRAPHICS::USE_PARTICLE_FX_ASSET` 3DCB22ED5EF24F80 lasts one start; `STREAMING::REQUEST_NAMED_PTFX_ASSET`
+  43F2B1700D4DCAC4 and `STREAMING::HAS_NAMED_PTFX_ASSET_LOADED` 6EC70A299A448D0D; at a place `GRAPHICS::_TRIGGER_PARTICLE_FX_NON_LOOPED_AT_COORD` AEF262DAD70A4BA1 (the family that ends by itself:
+  nothing comes back) and `GRAPHICS::_START_PTFX_LOOPED_AT_COORD` 98DF1D7AC33CD18C (the keyed family: a handle), both (name, place, turn in radians, scale, invert x, y, z,
+  a cell that is not read, seed), 11 cells; `GRAPHICS::REMOVE_PARTICLE_FX` 863676D6BA6A670A (handle, false) sets the flag of the handle's record
+  (0x2985450); `GRAPHICS::DOES_PARTICLE_FX_LOOPED_EXIST` 9E1770D5622A500A (handle). Both start cores test what they get (0x108D5B0 the definition
   and its class, 0x2984C40 the rule): an effect that is not found is not started, and nothing comes apart.
 - Not found: the order the natives' angles are read in (0x1180580 makes the turn of them, in lanes). Effects are played unturned, or
   turned in the camera's order by `particle_turn`, to be told apart in game.
@@ -367,6 +367,9 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
 - The player after the editor: the freeze is a count. Each staging froze him once more in `hold()` and nothing took it off
   until the landing, which lets go twice: after three stagings one stayed ("frozen 1" at every step, "did not move"). `let()`
   takes hold's off for him, and the landing lets go until the game says he is not frozen.
+- Build 93 applies the same state-based approach to `actorLoose`: repeated `FREEZE_ENTITY true` through `rehold()` could add
+  counts before one `false` was sent to a lying NPC. For NPCs the count is a hypothesis to confirm with the new `frozen now`
+  log lines, not a proven fact. `rehold()` also has to turn gravity back on for a ped whose `looseHold` is being cleared.
 - Weapons of stand-ins: a give the game does not finish was asked for again at once, a task that never ended every thirty
   seconds (35 in half an hour). One refusal is enough for a stand-in now, and a task given up on is watched until it ends
   and let go then. The player's weapon is asked for in his hand again when the game has put it away.
@@ -1263,6 +1266,11 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   9 + 9 + 3 bones); pose keys: 23 to 27 a second near the player (vehicles 21, 23, 49, 55), 10 (35), 4.5 (26), 3 (27), and 0.7 to 3
   for those parked far off; the largest gaps 0.56 to 3.8 s. A car is animated by the engine seldom while it is 20 m and more from
   the player, so its wheels are still in the recording. Not begun.
+- **Build 94 (T7): a recorded vehicle pose covers the wheel component.** Vice Editor does not give vehicles a pose slot at all
+  (`ve/replay.cpp`, `activate`: only `a.kind != EntityKind::Vehicle` is driven); it places the car and writes the wheel component.
+  Our playback used to replay every vehicle's recorded skeleton too, so a car the engine evaluated seldom kept stale wheel bones
+  over the component's angle. While the component write succeeds, the vehicle's recorded pose is now left to the engine; if the
+  component cannot be written, the old pose replay returns as the fallback.
 - **Build 81 besides:** nothing else; the hands were not measured yet (no recording was made in the session of build 80).
 
 - **Build 82: what a person wears, piece by piece, in the clip (format 12).** As ViceHook's `pedWornKeys` (MIT). The look object by the
@@ -1550,3 +1558,13 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   and more: the first reminder finds nothing to say.
 - Before (2026-12-24) it was `llama-server` (llama.cpp) at `http://127.0.0.1:8080`, one slot, the model `qwen4-35b-a3b-q3`
   (`Qwen4-35B-A3B-UD-IQ3_XXS`), `--reasoning-format deepseek`: the answer came in `reasoning` and `content`.
+- **Builds 95–96 (29.12):** 95 — the vehicle's condition kept as Vice Editor keeps it (windows with a first-seen base,
+  tyres, broken doors, siren, dirt; clip version 16, `DamageKey`), `jrate` lowered to one job per body so the sparse
+  intervals of distant cars are said too. 96 — task 18: the cloth job hook (`0x048B0590`, set with the faces) now also
+  feeds the recording into the cloth frame when the job's layout is the body's own and as large as its last pose job's
+  table (`acloth`, off by default; the faces' `onCloth` still runs first, as in Vice Editor's `clothDetour`); task 20:
+  T3's "vlod does not work" — the command was never run (no `dev: vlod` line in any log, and a bare `vlod` used to set
+  0); the VISE probes loaded but logged no key events and had no heartbeat. Now a bare `vlod` reports its value,
+  Settings has a Vehicle LOD Multiplier control, and the probe logs a heartbeat every 15 s, its first scan and NUMPAD
+  presses. The build 95 DLL was verified before replacement: built == installed == reported (`9dd3c665…`) — no
+  mismatch; build 96 installed as `b1be932f…`, ctest 2/2. Details: `build-95.md`, `build-96.md`.

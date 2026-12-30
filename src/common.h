@@ -46,7 +46,7 @@ Quat quatFromEuler(V3 r);
 V3 eulerFromQuat(Quat q);
 
 constexpr float kPi = 3.14159265358979f;
-constexpr const char* kBuild = "1.0 + diagnostics 90";  // said in the log at start, to tell the builds apart
+constexpr const char* kBuild = "1.0 + diagnostics 97";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -74,10 +74,15 @@ struct Config {
     bool diagnostics = true;   // the log tells what was recorded, played and left out
     bool parkedThrottle = true;  // a vehicle that stands still is asked for its pose twice a second only (off: at the pose rate, for doors)
     bool doors = false;          // vehicles' doors are recorded and opened again on playback (see the dev command "doors" first)
+    bool recordWheels = true;    // record each wheel and the steering input (task 17)
+    bool spinWheels = true;      // turn the wheel component on playback instead of waiting for the vehicle pose job
+    bool wheelDust = true;       // dust, dirt, sand, grass and spray from the recorded wheel slip (a cosmetic addition to wheels)
+    bool recordDamage = true;    // vehicles' condition — windows, tyres, broken doors, siren, dirt — read while recording (task 7)
+    bool playDamage = true;      // the recorded condition is put on the stand-in cars on playback (task 7)
     bool weapons = false;        // what people hold is recorded and put into their stand-ins' hands on playback (experimental)
     bool garmentBind = true;     // on playback a bone the recording has no counterpart for is posed as the model rests, not by the game's own animation (which stretches clothes and hair)
     bool frozenWorld = false;    // an experiment: while a clip plays the world creeps (its time at a thousandth), as in the idle editor; the actors are placed and posed by the recording anyway
-    bool actorFreeze = true;      // experiments for what the game simulates on an actor (hair, cloth), which breaks on a held one: frozen as always
+    bool actorFreeze = false;     // build 97: the stand-ins are NOT frozen any more — Vice Editor's and Redemption Editor's model (an active body without gravity, collision, tasks, events and ragdoll, placed every tick by the recording). The freeze was what the engine fought: it held a frozen lying body upright and lifted its root (jsync build 89: +0.6 m, 0.29 m tick to tick; the user's video of 30.12: a lying body thrown ~1 m into the air for one frame). On: the old frozen hold (A/B)
     bool actorCollision = false;  // ... without collision as always; on: the game's physics goes with it
     bool actorWarp = false;       // ... and each frame's placing is a teleport in the engine's eyes
     bool actorVelocity = false;    // ... and its velocity is told to the physics each frame, as much as its way from the frame before (with actor_freeze 0)
@@ -97,6 +102,7 @@ struct Config {
     bool actorPlace = true;          // the people of the clip are placed by the recording every tick (0: left where they were last put; the pose goes on)
     bool actorRagdoll = false;        // the people of the clip may ragdoll, as Redemption Editor's puppets may: the mod forbade it (the simulation of cloth and hair lives in the physics of a body: the user saw no change from pose, freeze or collision, 2026-12-23)
     bool actorLoose = false;         // the test "aloose" (tasks.md 19, items 15/18, from Vice Editor's makeActor): a body the recording has down - in ragdoll, dead or lying - is let go of the freeze and its gravity turned off, so the engine does not hold it upright and lift it (jsync build 89: a frozen lying body floated 0.6 m and shook 0.29 m tick to tick). Everyone else stays frozen. Off by default; "aloose 1" while a clip is looked at; where the gravity native is not bound nothing changes
+    bool actorClothFeed = true;      // build 97: on with the unfrozen stand-ins (Vice Editor feeds the cloth always): the recording is written into the cloth jobs of the bodies on stage, so hair and cloth follow the recording and not the body's idle. Off: "acloth 0" while a clip is looked at
     bool actorTasks = false;        // ... and their tasks are not cleared and their events not blocked (as there)
     bool actorInvincible = true;    // ... and they are invincible
     bool sweepAll = true;          // the sweep takes every vehicle and person of the street within its reach, whatever kind of population they name (only the clip's, the player's and what he sits in stay)
@@ -106,13 +112,13 @@ struct Config {
     bool hands = false;            // the test "hands": the bones of the hands the frame has no channel for are taken from the skeleton at every recording since build 83 (a frame
                                    // late); with this on they are written to a stand-in: by their channel where it has one, else into the skeleton's entries after the pose
                                    // routine. Off: they are not written. May be turned on while a clip is looked at
-    bool seatPose = false;         // the test "seatpose" (build 86): a body seated by the game goes on with the recording's pose instead of the game's seat animation (scene.cpp). May be turned on while a clip is looked at
+    bool seatPose = true;          // build 97: locked in — the seated body goes on with the recording's pose (Vice Editor's SeatedPoses=1 always): no jump into the game's seat animation at the end of a getting in, no jerk of a body that sits from the first frame. Off: "seatpose 0" (A/B)
     bool tiltFix = false;          // the test "tilt" (build 87): the turn the engine takes off a stand-in's matrix (it keeps it upright) is given to the bones that hang off the entity, so a lying body is drawn as recorded. May be turned on while a clip is looked at
-    bool noSpawn = false;          // the test "nospawn" (build 87): while a clip is on stage the densities of the street's people and vehicles are 0 for every frame: nothing spawns that the sweep would have to take away (each of its passes a long frame of the game)
+    bool noSpawn = true;           // build 97: on — while a clip is on stage the densities of the street's people and vehicles are 0 for every frame: nothing of the street spawns into the picture (the sweep used to have to take it away twice a second, each pass a long frame of the game). Off: "nospawn 0"
     bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording
     bool liveTime = true;          // the world's time goes on while the editor is open, on pause too: the living world is kept out by the sweep instead (as Redemption Editor keeps it: removed, new spawns denied). 0: time creeps at a thousandth, and hair and cloth, which are worked out from the game's time, stay where they were while the bodies go by the recording (seen in game, 2026-12-23)
     float vehicleLod = 0;          // an experiment: SET_VEHICLE_LOD_MULTIPLIER on the clip's vehicles (their people in the seats drawn from farther?); 0: the game's own
-    bool clearWorld = true;       // when a clip is put on stage, the ambient people of its area are deleted and its ambient vehicles asked away (the player's and missions' kept)
+    bool clearWorld = false;      // build 97: off — the street's own life is NOT deleted any more. hideOthers() hides and freezes it while a clip is on stage and leave() shows and unfreezes it again, so the world is as it was after the editor (the deletions killed the traffic for a while and brought a parked car back seconds late, the user 30.12). On: the old deleting sweep (A/B)
     bool nativeSeat = true;        // a person the recording has in a vehicle is put into that seat of the clip's vehicle, and the game animates it there (hair and cloth with it)
     bool adoptPeople = true;      // a person recorded that is still there, alive and as it was, plays itself; off: one is made for it, dressed as it was
     bool adoptObjects = true;      // a loose thing recorded that is still there plays itself (moved as the recording has it, put back after); off: one is made for it
@@ -135,6 +141,9 @@ struct Config {
     bool lodHook = false;        // ... and the engine's LOD getter answers 0 for them too: all that asks the LOD, not the job of the expressions only
     bool recordLodHold = false;   // recording too: the people recorded are kept at their best detail, that the poses taken are the full ones
     int actorLod = 0;            // an experiment: how far the actors are drawn in full detail by SET_ENTITY_LOD_DIST (faces, weapons in hands); 0: the game's own
+    bool recordFaces = true;     // a person's face is recorded with its poses (Vice Editor's RecordFaces, task 2а): the numbers of the frame the face is shaped from, per pose sample
+    bool playFaces = true;       // the recorded faces go back into the stand-ins' frames on playback (PlayFaces)
+    int faceStep = 7;            // where a face is read and written, added up: 1 the cloth job, 2 the pose job, 4 the step that shapes the face up close (FaceStep); the latest of them that runs has the last word
 };
 extern Config g_cfg;
 void loadConfig();

@@ -95,6 +95,11 @@ template <class F> static void fields(F f) {
     f("recording", "parked_throttle", g_cfg.parkedThrottle);
     f("recording", "record_lod_hold", g_cfg.recordLodHold);
     f("recording", "doors", g_cfg.doors);
+    f("recording", "wheels", g_cfg.recordWheels);
+    f("recording", "damage", g_cfg.recordDamage);
+    f("playback", "wheels", g_cfg.spinWheels);
+    f("playback", "wheel_dust", g_cfg.wheelDust);
+    f("playback", "damage", g_cfg.playDamage);
     f("recording", "weapons", g_cfg.weapons);
     f("recording", "force_anim", g_cfg.forceAnim);
     f("recording", "outfits", g_cfg.outfits);
@@ -108,6 +113,9 @@ template <class F> static void fields(F f) {
     f("recording", "clear_blood", g_cfg.clearBlood);
     f("recording", "particles", g_cfg.particles);
     f("playback", "particle_turn", g_cfg.particleTurn);
+    f("recording", "faces", g_cfg.recordFaces);
+    f("playback", "faces", g_cfg.playFaces);
+    f("faces", "step", g_cfg.faceStep);
     f("playback", "actor_lod", g_cfg.actorLod);
     f("playback", "garment_bind", g_cfg.garmentBind);
     f("playback", "frozen_world", g_cfg.frozenWorld);
@@ -134,6 +142,7 @@ template <class F> static void fields(F f) {
     f("playback", "actor_warp", g_cfg.actorWarp);
     f("playback", "actor_velocity", g_cfg.actorVelocity);
     f("playback", "actor_loose", g_cfg.actorLoose);
+    f("playback", "actor_cloth", g_cfg.actorClothFeed);
     f("playback", "actor_lod_hold", g_cfg.actorLodHold);
     f("playback", "lod_hook", g_cfg.lodHook);
     f("playback", "lod_after", g_cfg.lodAfter);

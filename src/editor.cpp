@@ -1,6 +1,7 @@
 // The editor's state and its part of each game tick; start-up; test commands.
 #include "studio.h"
 #include "lod.h"
+#include "face.h"
 #include "MinHook.h"
 #include <fstream>
 #include <sstream>
@@ -316,7 +317,7 @@ static void command(const std::string& line) {
     else if (c == "ptrace") { float t = 3; i >> t; pose::trace(t); }
     else if (c == "vis") { int on = 0; i >> on; g_cfg.keepVisible = on != 0; logf("the people recorded and on stage stamped \"seen this frame\": %d", on != 0); }
     else if (c == "pcopies") { int on = 0; i >> on; g_cfg.poseCopies = on != 0; logf("the recording's pose in the engine's copies of the body's bones: %d", on != 0); }
-    else if (c == "vlod") { float x = 0; i >> x; g_cfg.vehicleLod = x; scene::relodVehicles(); }
+    else if (c == "vlod") { float x; if (i >> x) g_cfg.vehicleLod = x; scene::relodVehicles(); }  // bare "vlod": the value it has, told again and put on the vehicles on stage now (a bare vlod used to set 0 — T3, 29.12)
     else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; if (on) pose::rateStatus(); logf("the animation of the eight people on stage nearest the camera asked to be updated every tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it: %d (jrate says how often each is posed)", on != 0); }
     else if (c == "lodafter") { int on = 0; i >> on; g_cfg.lodAfter = on != 0; logf("the LOD made 0 where the engine hands it to the skeleton: %d", on != 0); }
     else if (c == "gtrace") { std::string a; float t = 3; i >> a >> t; lod::guardTrace(strtoull(a.c_str(), nullptr, 16), t); }
@@ -330,6 +331,13 @@ static void command(const std::string& line) {
     else if (c == "awarp") { int on = 1; i >> on; g_cfg.actorWarp = on != 0; scene::rehold(); }
     else if (c == "avel") { int on = 1; i >> on; g_cfg.actorVelocity = on != 0; logf("the actors' velocity told to the physics: %d (goes with afreeze 0)", on); }
     else if (c == "aloose") { int on = 1; i >> on; g_cfg.actorLoose = on != 0; scene::rehold(); logf("bodies the recording has down let go of the freeze, gravity off: %d", (int)g_cfg.actorLoose); }
+    else if (c == "acloth") { int on = 0; i >> on; g_cfg.actorClothFeed = on != 0; if (on != 0) face::install(); logf("the cloth and hair of the bodies on stage follow the recording's pose instead of their own idle: %s (Vice Editor's feedCloth, task 18)", on ? "on (the test acloth)" : "off, as before"); }
+    else if (c == "faces") {  // task 2а: what the face steps have read and written since the count began; with a 0 or 1, faces on playback for the next bind
+        int on = -1;
+        i >> on;
+        if (on >= 0) g_cfg.playFaces = on != 0;
+        logf("faces: playback %s; %s", g_cfg.playFaces ? "on" : "off (the game's own)", face::describe().c_str());
+    }
     else if (c == "frozen") { int on = 1; i >> on; g_cfg.frozenWorld = on != 0; logf("the world while a clip plays: %s", on ? "creeps (time at a thousandth)" : "runs at the clip's speed"); }
     else if (c == "info") {
         V3 p;
@@ -533,6 +541,7 @@ static DWORD WINAPI startThread(void*) {
     void* t = game::nativeHandler(N::PLAYER_PED_ID);
     if (!t || !game::nativeHandler(N::GET_FRAME_COUNT) || !game::nativeHandler(N::THIS_THREAD)) { logf("the tick natives are missing: the mod stays off"); return 0; }
     if (game::known) pose::install();
+    if (game::known && g_cfg.actorClothFeed) face::install();  // the cloth job hooked from the start when the config asks for it (acloth), faces or no faces
     if (game::known) fx::install();
     if (game::known) ptx::install();
     void* const hooks[kTickersN] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>, (void*)&hkTicker<3>, (void*)&hkTicker<4>, (void*)&hkTicker<5>, (void*)&hkTicker<6>, (void*)&hkTicker<7>};

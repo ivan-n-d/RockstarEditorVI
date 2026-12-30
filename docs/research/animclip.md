@@ -43,8 +43,8 @@ frame data was not found, so neither approach below can be estimated beyond a fi
 | PLAY_FACIAL_ANIM | 5363FF121E19A357 | 4BD34E0 | 4BE5F00 | `clip = fn_385050(dict, clip)`; `fn_5D9AA60(faceComponent, clip, &params)` |
 | HAS_ANIM_EVENT_FIRED | BFA0B5F8A7AE33B7 | 3C0CDE0 | — | not read |
 | TASK_ENTER_ANIM_SCENE / IS_ENTITY_PLAYING_ANIM_SCENE | F9BD99BB3DCD64FD / 44F20B4EC549384F | 44C4C90 / 3C0E450 | — | not read |
-| _0x7907CD4D8D69CD89 (entity,int,int)→bool | 7907CD4D8D69CD89 | 3C0CFE0 | 3C2D830 | `fn_37FF4F0(component, dict, clip)` |
-| _0x8322B5196D98C143 (entity,int,int)→int | 8322B5196D98C143 | 3C17F90 | 3C21A80 | always returns 1 (`fn_26175A0`); a "clear" of some kind |
+| ENTITY::_HAS_ENTITY_BEEN_DAMAGED_BY_ANY_OF_TYPE (entity,int,int)→bool | 7907CD4D8D69CD89 | 3C0CFE0 | 3C2D830 | `fn_37FF4F0(component, dict, clip)` |
+| GRAPHICS::_UPDATE_RENDER_TARGET_ON_ENTITY (entity,int,int)→int | 8322B5196D98C143 | 3C17F90 | 3C21A80 | always returns 1 (`fn_26175A0`); a "clear" of some kind |
 
 There is **no** `TASK_PLAY_ANIM`, `PLAY_ENTITY_ANIM` or `SET_ENTITY_ANIM_CURRENT_TIME` in this build's native list (natives are laid
 out alphabetically per namespace; the place between `TASK_PLANT_BOMB` 44C7AD0 and `TASK_EVASIVE_ANIM` 44C7B40 is empty, and the

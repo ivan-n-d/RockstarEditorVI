@@ -87,16 +87,16 @@ Script cells are 8 bytes; an `entity` and a `vector3` take **two** cells (16 byt
 | SET_PARTICLE_FX_NON_LOOPED_COLOUR | 9A885CA49F47A412 | 0x3C168C0 → 0x2984F80 | `[game+0x7BBCCCC/D0/D4] = r,g,b` **[V]**. |
 | SET_PARTICLE_FX_NON_LOOPED_ALPHA | 58FD9315175CA6C7 | 0x3C16870 → 0x2984FA0 | `[game+0x7BBCCD8] = a` **[V]**. These pending values (also a pending scale at 0x7BBCCDC and an evolution colour at 0x7BBCCE0..) are consumed by 0x2984DD0 (→ `0x4E90470` colour into `+0x300`, alpha into `+0x30C`, scale into `+0x35C`) which only the **void** start family calls (0x2984C40, reached from 0x3C220E0) **[V]**; the int family does not apply them **[V]** (no reference). |
 
-### 2.2 Start natives (all in this build; the DB has them unnamed)
+### 2.2 Start natives (all in this build; names from the VISE native-map catalog)
 
 | Handler | Id | Cells | Core | Effect | Returns |
 |---|---|---|---|---|---|
-| 0x3C16E50 | **98DF1D7AC33CD18C** | 11 | 0x3C230B0 → 0x3C22EE0 | at coord | int = script slot id |
-| 0x3C16F00 | **4F8D9BFB6F7973B3** | 14 | 0x3C23010 → 0x3C22EE0 | on entity, bone | int |
-| 0x3C16FD0 | **5841BD5608DDAE5F** | 13 | 0x3C22E40 → 0x3C22EE0 | on entity (bone −1) | int |
-| 0x3C178A0 | **AEF262DAD70A4BA1** | 11 | 0x3C222E0 → 0x3C220E0 | at coord | void (`mov qword [rax],0`) |
-| 0x3C17950 | **57CE79C1E5D77DA6** | 14 | 0x3C22240 → 0x3C220E0 | on entity, bone | void |
-| 0x3C17A30 | **ECCBF9DEA3198DF7** | 13 | 0x3C22040 → 0x3C220E0 | on entity | void |
+| 0x3C16E50 | **GRAPHICS::_START_PTFX_LOOPED_AT_COORD** (98DF1D7AC33CD18C) | 11 | 0x3C230B0 → 0x3C22EE0 | at coord | int = script slot id |
+| 0x3C16F00 | **GRAPHICS::_START_PTFX_LOOPED_ON_ENTITY_BONE** (4F8D9BFB6F7973B3) | 14 | 0x3C23010 → 0x3C22EE0 | on entity, bone | int |
+| 0x3C16FD0 | **GRAPHICS::_START_PTFX_LOOPED_ON_ENTITY** (5841BD5608DDAE5F) | 13 | 0x3C22E40 → 0x3C22EE0 | on entity (bone −1) | int |
+| 0x3C178A0 | **GRAPHICS::_TRIGGER_PARTICLE_FX_NON_LOOPED_AT_COORD** (AEF262DAD70A4BA1) | 11 | 0x3C222E0 → 0x3C220E0 | at coord | void (`mov qword [rax],0`) |
+| 0x3C17950 | **GRAPHICS::_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY_BONE** (57CE79C1E5D77DA6) | 14 | 0x3C22240 → 0x3C220E0 | on entity, bone | void |
+| 0x3C17A30 | **GRAPHICS::_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY** (ECCBF9DEA3198DF7) | 13 | 0x3C22040 → 0x3C220E0 | on entity | void |
 
 Parameter lists, as the handlers read the cells **[V]** (0x3C16E50, 0x3C16F00, 0x3C16FD0):
 
@@ -123,12 +123,12 @@ on entity bone ( int fxName, entity e, int boneIndex, vector3 offset, vector3 ro
   0x108D5B0 and requires `def+0x50 ≠ −1`, and applies the pending colour/alpha/scale. By GTA V's naming that is the
   LOOPED family (int, handles for STOP/REMOVE/SET_…_LOOPED_*) and the NON_LOOPED family (void). No network code was
   found in either (the virtuals at vtable+0x220/+0x228 are empty stubs `ret` at 0x4380) **[V]**.
-- The handle family: STOP_PARTICLE_FX_LOOPED F774ECC4DD68F0C5 (0x3C17540 → 0x3C22590, `0x2985450(id,0)`),
-  REMOVE_PARTICLE_FX 863676D6BA6A670A (0x3C114D0 → 0x3C296C0, `0x2985450(id,1)`), DOES_PARTICLE_FX_LOOPED_EXIST
-  9E1770D5622A500A (→ 0x2985470), SET_PARTICLE_FX_LOOPED_SCALE 672F6C48E561E3F2 (→ 0x2985630: slot → rule handle →
-  `movss [rax+0x35c],scale` clamped), REMOVE_PARTICLE_FX_IN_RANGE 359DC497784A6FA1 (→ 0x1785AC0(pos, radius)) **[V]**.
+- The handle family: `GRAPHICS::STOP_PARTICLE_FX_LOOPED` F774ECC4DD68F0C5 (0x3C17540 → 0x3C22590, `0x2985450(id,0)`),
+  `GRAPHICS::REMOVE_PARTICLE_FX` 863676D6BA6A670A (0x3C114D0 → 0x3C296C0, `0x2985450(id,1)`), `GRAPHICS::DOES_PARTICLE_FX_LOOPED_EXIST`
+  9E1770D5622A500A (→ 0x2985470), `GRAPHICS::SET_PARTICLE_FX_LOOPED_SCALE` 672F6C48E561E3F2 (→ 0x2985630: slot → rule handle →
+  `movss [rax+0x35c],scale` clamped), `GRAPHICS::REMOVE_PARTICLE_FX_IN_RANGE` 359DC497784A6FA1 (→ 0x1785AC0(pos, radius)) **[V]**.
   The second bool of STOP/REMOVE is not read by the handler **[V]**.
-- `_0x992FCF3F04AF2EBD` (0x3C16A10, 12 args) is **not** a start native: its core 0x3C23310 takes an enum 1..6 and a
+- `GRAPHICS::_SET_VOLUME_RENDER_SETTINGS` (0x992FCF3F04AF2EBD, 0x3C16A10, 12 args) is **not** a start native: its core 0x3C23310 takes an enum 1..6 and a
   manager at `[game+0x9AAE570]`; it never touches 0x92D793C or the ptfx manager **[V]**.
 
 Script-side engine call (what the natives end in) **[V]**:
@@ -420,4 +420,4 @@ Not researched (optional item). The existing explosion recorder is unaffected by
 | game+0x7BBCCCC..0x7BBCD30 | pending colour/alpha/scale/evolution for the next one-shot |
 | game+0xA9246F0 | SET_PARTICLE_FX_OVERRIDE table |
 | game+0x87598C0/C8 | per-entity rule table |
-| game+0x9AAE570 | the manager used by `_0x992FCF3F04AF2EBD` (not ptfx) |
+| game+0x9AAE570 | the manager used by `GRAPHICS::_SET_VOLUME_RENDER_SETTINGS` (not ptfx) |

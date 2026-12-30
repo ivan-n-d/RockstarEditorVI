@@ -1,7 +1,11 @@
 """Names of the game's hashes: joaat (32 bits, names) and model keys (64 bits, models), looked up in a name list.
 
     python tools/names.py <hash> [<hash> ...]        the name of each hash, as 8 or 16 hex digits
-    python tools/names.py --clip "<clip>.rec"        every model and name hash a clip holds
+    python tools/names.py --native <hash> [<hash> ...]        the canonical native name and handler rva (profiles/natives.1.0.2.1.json)
+    python tools/names.py --native-name <name>              the hash and rva of a canonical native name
+
+The native catalog is the VISE bundle's `profiles/natives.1.0.2.1.json` (or the path in
+NATIVE_MAP): 6829 canonical rage.tools names with handler RVAs for build 1.0.2.1.
 
 The list is the Vice Viewer VI one (github.com/rpfexplorer/ViceViewerVI, src/names.txt, MIT; its names are mostly
 OpenVI-CE's strings database): paths and bare names, many with a `#type` or a file extension. The game hashes the
@@ -13,6 +17,7 @@ so one hash can have several names (a model and a file of that name): the list's
 Where the list is: names.txt or names.txt.gz beside this script, or the folder of the environment variable NAMES_DIR.
 """
 import gzip
+import json
 import os
 import pickle
 import struct
@@ -140,12 +145,42 @@ def table():
     return t
 
 
+def native_catalog():
+    """{hash: (name, rva)} and {name: (hash, rva)} from the VISE native-map JSON."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.environ.get("NATIVE_MAP", "")]
+    for parent in (os.path.dirname(here), os.path.dirname(os.path.dirname(here))):
+        for bundle in ("VISE-Runner-Bundle-1.1.0-windows-x64", "VISE-Offline-Luau-0.1.0-windows-x64"):
+            cands.append(os.path.join(parent, bundle, "profiles", "natives.1.0.2.1.json"))
+    for p in cands:
+        if p and os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            by_hash = {int(n["hash"], 16): (n["name"], n["rva"]) for n in d["natives"]}
+            by_name = {n["name"]: (int(n["hash"], 16), n["rva"]) for n in d["natives"]}
+            return by_hash, by_name
+    sys.exit("the native-map catalog was not found: set NATIVE_MAP to profiles/natives.1.0.2.1.json")
+
+
 def name_of(t, h):
     return t.get(h) or t.get(h & 0xFFFFFFFF) or ""
 
 
 def main():
     args = sys.argv[1:]
+    if args and args[0] == "--native":
+        by_hash, _ = native_catalog()
+        for a in args[1:]:
+            h = int(a, 16)
+            n = by_hash.get(h)
+            print("%016X  %s" % (h, "%s (rva %s)" % n if n else "?"))
+        return 0
+    if args and args[0] == "--native-name":
+        _, by_name = native_catalog()
+        for name in args[1:]:
+            n = by_name.get(name)
+            print("%s  %s" % (name, "%016X (rva %s)" % n if n else "?"))
+        return 0
     t = table()
     if args and args[0] == "--clip":
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

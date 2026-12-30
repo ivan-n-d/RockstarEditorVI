@@ -79,6 +79,7 @@ uintptr_t bodyOf(int slot);                   // the record of the body a job of
 void countBegin();                            // the count of the passes per body begins (jtrace <n>, jslots)
 void jslotsStatus();                          // the dev command "jslots"
 void rateStatus();                            // the dev command "jrate"
+void onClothJob(uintptr_t job);               // face.cpp's cloth-job detour calls it (task 18, Vice Editor's feedCloth): the recording into the cloth frame, for the test acloth
 void jerkBegin(uintptr_t skel, double seconds);  // the dev command "jjerk": the body looked at, and for how long
 bool jerkOn();                               // jjerk goes on
 uint32_t jerkSaid();                         // jjerk: how many writes were said
@@ -120,6 +121,7 @@ extern std::atomic<uint32_t> g_jobs[16];  // counted since the command, see jtra
 void jtraceStatus();                     // the dev command "jtrace" without a number
 
 // Slots, by tick thread. A slot follows one skeleton.
+constexpr int kSlots = 240;  // bodies held at once; face.cpp mirrors these slots one for one (task 2а)
 int acquire();
 void release(int slot);
 void setSkeleton(int slot, uintptr_t state);

@@ -89,7 +89,8 @@ CamPose Clip::gameCam(float t) const {
 }
 size_t Clip::bytes() const {
     size_t n = cam.size() * sizeof(CamKey) + bangs.size() * sizeof(Bang) + fxs.size() * sizeof(FxKey);
-    for (auto& t : tracks) n += t.x.size() * sizeof(XKey) + t.pose.bytes() + t.door.size() * sizeof(DoorKey) + t.hand.size() * sizeof(HandKey);
+    for (auto& t : tracks) n += t.x.size() * sizeof(XKey) + t.pose.bytes() + t.door.size() * sizeof(DoorKey) + t.hand.size() * sizeof(HandKey) + t.wheels.size() * sizeof(WheelKey) + t.steer.size() * sizeof(SteerKey) + t.damage.size() * sizeof(DamageKey);
+    for (auto& k : faces) n += k.ids.size() * sizeof(face::Id) + k.t.size() * 4 + k.v.size() * 2;  // the faces (task 2а)
     return n;
 }
 
@@ -153,6 +154,9 @@ void steadyTimes(Clip& c) {
         for (auto& k : t.lights) fix(k.t);
         for (auto& k : t.door) fix(k.t);
         for (auto& k : t.hand) fix(k.t);
+        for (auto& k : t.wheels) fix(k.t);
+        for (auto& k : t.steer) fix(k.t);
+        for (auto& k : t.damage) fix(k.t);
         for (auto& k : t.pose.times) fix(k);
     }
     for (auto& f : c.fxs) {  // the effects too: their times were read by the same clock
@@ -207,7 +211,7 @@ uint64_t sessionId() {
     static uint64_t id = [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return (uint64_t(c.dwHighDateTime) << 32 | c.dwLowDateTime) ^ GetCurrentProcessId(); }();
     return id;
 }
-constexpr uint32_t kMagic = 0x43365652, kVersion = 13;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects
+constexpr uint32_t kMagic = 0x43365652, kVersion = 16;  // "RV6C"; 2: looks and lights of vehicles; 3: steady times; 4: poses in several layouts; 10: a person's "in vehicle" names the right vehicle, doors, hands; 5: garments known by their bone data; 6: explosions; 7: from when a vehicle is a wreck; 8: what people were doing; 9: particle effects; 14: the faces (task 2а), 15: each vehicle's wheels and steering (task 17), 16: a vehicle's condition — windows, tyres, broken doors, siren, dirt (task 7)
 struct Out {
     std::ofstream f;
     template <class T> void v(const T& x) { f.write((const char*)&x, sizeof x); }
@@ -243,6 +247,11 @@ const DoorKey* Track::doorsAt(float t) const {
     if (door.empty()) return nullptr;
     size_t b = upper(door, t);
     return &door[b ? b - 1 : 0];
+}
+const DamageKey* Track::damageAt(float t) const {
+    if (damage.empty()) return nullptr;
+    size_t b = upper(damage, t);
+    return &damage[b ? b - 1 : 0];
 }
 float Track::doorEnd(size_t k, int door_) const {  // the last sample in which it still moves (they are 0.08 s apart while it does)
     float r = door[k].ratio[door_];
@@ -283,12 +292,17 @@ bool saveClip(Clip& c) {
                 o.a(t.pose.refs[k]);
             }
             o.a(t.pose.seg); o.a(t.pose.times); o.a(t.pose.offsets); o.a(t.pose.data);
+            o.a(t.wheels); o.a(t.steer);  // version 15: the vehicle's own wheel component, not its rarely evaluated pose
+            o.a(t.damage);  // version 16: the vehicle's condition — windows, tyres, broken doors, siren, dirt (task 7)
         }
         o.v<uint32_t>((uint32_t)c.bangs.size());  // one after the other, that no padding of the struct goes into the file
         for (const auto& b : c.bangs) { o.v(b.t); o.v(b.p); o.v(b.type); o.v(b.radius); o.v(b.reach); o.v(b.a); o.v(b.b); }
         for (const auto& t : c.tracks) o.v(t.wrecked == -2.f ? -1.f : t.wrecked);  // one for each track, in their order
         o.v<uint32_t>((uint32_t)c.fxs.size());  // the particle effects, field by field as the explosions are
         for (const auto& f : c.fxs) { o.v(f.t); o.v(f.p); o.v(f.m); o.v(f.asset); o.v(f.effect); o.v(f.cls); o.v(f.scale); o.v(f.seed); o.v(f.end); o.v(f.axis); o.v(f.attached); o.v(f.entity); }
+        auto fblob = face::write(c.faces);  // the faces last, in their own block (Vice Editor's FAC1, task 2а): clips of version 13 and older stop before it
+        o.v<uint32_t>((uint32_t)fblob.size());
+        if (!fblob.empty()) o.f.write((const char*)fblob.data(), (std::streamsize)fblob.size());
         o.f.flush();
         if (!o.f) { logf("writing the clip failed (disk full?)"); o.f.close(); std::error_code ec; std::filesystem::remove(tmp, ec); return false; }
     }
@@ -764,7 +778,19 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
             i.a(t.pose.refs[0]);
         }
         i.a(t.pose.times); i.a(t.pose.offsets); i.a(t.pose.data);
+        if (c->version >= 15) { i.a(t.wheels); i.a(t.steer); }
+        if (c->version >= 16) i.a(t.damage);
         if (!i.f) { logf("clip %s is cut short", id.c_str()); return nullptr; }
+        bool wheelsOk = t.wheels.size() <= 100000 && t.steer.size() <= 100000;
+        for (const auto& w : t.wheels) {
+            wheelsOk &= std::isfinite(w.t) && w.t >= 0 && w.t <= c->duration + 1;
+            for (int k = 0; k < kWheelCountMax; ++k) wheelsOk &= std::isfinite(w.angle[k]) && std::isfinite(w.spin[k]);
+        }
+        for (const auto& s : t.steer) wheelsOk &= std::isfinite(s.t) && s.t >= 0 && s.t <= c->duration + 1 && std::isfinite(s.value);
+        if (!wheelsOk) { t.wheels.clear(); t.steer.clear(); }
+        bool hurtOk = t.damage.size() <= 10000;  // the condition of a damaged file must not read outside its data either
+        for (const auto& d : t.damage) hurtOk &= std::isfinite(d.t) && d.t >= 0 && d.t <= c->duration + 1 && std::isfinite(d.dirt);
+        if (!hurtOk) t.damage.clear();
         // a damaged file must not read outside its data
         auto& p = t.pose;
         bool ok = p.layouts.size() == p.refs.size();
@@ -813,6 +839,21 @@ std::shared_ptr<Clip> loadClip(const std::string& id) {
             if (!(f.end >= -1.f && f.end <= c->duration + 1.f)) f.end = -1.f;
         }
         std::sort(c->fxs.begin(), c->fxs.end(), [](const FxKey& a, const FxKey& b) { return a.t < b.t; });
+    }
+    if (c->version >= 14) {
+        uint32_t n = 0;
+        i.v(n);
+        if (!i.f || n > 32u * 1024 * 1024) return nullptr;  // a face block of that size is no faces
+        if (n) {
+            std::vector<uint8_t> blob(n);
+            i.f.read((char*)blob.data(), (std::streamsize)n);
+            if (!i.f || !face::read(blob.data(), blob.size(), c->faces)) return nullptr;
+        }
+        for (const auto& k : c->faces) {  // a damaged file: no faces at all, rather than some at a wrong person or time
+            bool ok = (size_t)k.entity < c->tracks.size() && !k.t.empty();
+            for (float t : k.t) ok &= t >= -0.001f && t <= c->duration + 1.f;
+            if (!ok) { c->faces.clear(); break; }
+        }
     }
     if (c->version < 3) steadyTimes(*c);
     if (c->version < 10) repairSeats(*c);

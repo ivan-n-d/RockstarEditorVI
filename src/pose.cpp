@@ -5,6 +5,7 @@
 #include "pose.h"
 #include "game.h"
 #include "sites.h"
+#include "face.h"
 #include "MinHook.h"
 
 namespace pose {
@@ -77,8 +78,7 @@ struct Slot {
     bool dressTold = false; // the log told the map made for it once dressed
     Layout told;  // the layout its groups were last logged against
 };
-constexpr int kSlots = 240;
-static Slot g_slots[kSlots];
+static Slot g_slots[kSlots];  // kSlots from pose.h (face.cpp mirrors the slots)
 static std::atomic<int> g_top{0};
 
 using EvalPose = void (*)(uintptr_t, uint8_t*, const uint16_t*);
@@ -365,8 +365,16 @@ static bool mapSkeleton(Slot& s, const Layout& L) {
             uintptr_t arr = game::rd<uintptr_t>(st);
             const int16_t* table = arr ? (const int16_t*)(arr + (uintptr_t)k.posed * 0x60 + 0x30) : nullptr;
             if (table) {
-                for (uint32_t b = 0; b < k.bones && b < k.posed && b < 8192; b++)
-                    if (table[b] == (int16_t)b && table[k.posed + b] < 0) s.roots.push_back(b);
+                // The table is indexed by entries, not by bones: entry e holds table[e] (its bone) and table[posed + e] (its parent's
+                // entry). A bone with no parent is the one whose parent entry is -1, whatever bone the dump names as the root.
+                static int16_t parentEntry[8192];
+                for (uint32_t e = 0; e < k.posed && e < 8192; e++) parentEntry[e] = table[k.posed + e];
+                for (uint32_t e = 0; e < k.posed && e < 8192; e++) {
+                    if (parentEntry[e] < 0) {
+                        int16_t bone = table[e];
+                        if (bone >= 0 && (uint32_t)bone < k.bones) s.roots.push_back((uint32_t)bone);
+                    }
+                }
             }
             if (s.roots.empty() || s.roots.size() > 8) {  // the root of the body alone, and at most a few of garments: more is not a reading of parents
                 s.roots.clear();
@@ -496,7 +504,11 @@ static void write(const Slot& sl, uintptr_t st, uint8_t* frame, const uint16_t* 
                 else {
                     if (isDefault(fr + pc)) fr[pc + 3] = 0;
                     V3 lifted = o.p;
-                    if (g_cfg.lift != 0.f && bi == 0) lifted.z += g_cfg.lift;  // the root bone of the body: the whole recording raised
+                    // The root bone of the body: the whole recording raised by a few centimetres, so the feet of a
+                    // standing or walking body do not sink into the ground (p.4, 2026-12-27). The pose is written
+                    // into the entity's matrix by the pose routine, so raising the root raises the body, not the
+                    // feet alone. The lift is 3 cm by default, and the dev command "lift" overrides it.
+                    if (bi == 0) lifted.z += g_cfg.lift != 0.f ? g_cfg.lift : 0.03f;
                     memcpy(fr + pc, &lifted, 12);
                 }
             }
@@ -711,14 +723,17 @@ void jslotsStatus() {
 }
 // ---- jrate: per body how often its pose job ran in the last two seconds and how even that was, and how often another call of the
 // engine posed it since the count began. A stand-in without an animation of its own is posed by the engine about thirty times a
-// second, so whatever it does quickly steps; the player is posed every frame (the user, 2026-12-24).
+// second, so whatever it does quickly steps; the player is posed every frame (the user, 2026-12-24). Build 95: a body with a single
+// job in the window is said too — R1 (29.12) wanted the sparse interval of a distant car's pose job (~0.5 s and fewer), and the old
+// "two or more" threshold left exactly those bodies unsaid, which read as "the probes are silent" while a recording ran.
 static std::atomic<double> g_rateSince{0};
 void rateStatus() {
     double now = nowSec(), since = g_rateSince.exchange(now, std::memory_order_relaxed);
     double span = since > 0 ? std::min(10.0, now - since) : 0.0;
     logf("the bodies' pose jobs in the last 2 s, and other calls of the engine's pose routine since the count began (%.1f s ago):", span);
     logf("  %5s %7s %7s %7s %7s   %s", "slot", "in 2 s", "med ms", "max ms", "pairs", "other calls: 4DA5670, 2BB4390, 329710");
-    int top = g_top.load(std::memory_order_acquire), said = 0;
+    int top = g_top.load(std::memory_order_acquire), said = 0, bodies = 0;
+    uint32_t jobs = 0;
     for (int i = 0; i < top && said < 16; i++) {
         Slot& s = g_slots[i];
         uint32_t n = s.stampN.load(std::memory_order_relaxed);
@@ -731,7 +746,9 @@ void rateStatus() {
             if (k && (ages[k - 1] - (now - at)) * 1e6 < 50.0) { pairs++; continue; }  // the job ran twice at one stroke: one pass
             ages[k++] = now - at;
         }
-        if (k < 2) continue;
+        if (!k) continue;
+        bodies++;
+        jobs += k;
         uint32_t gaps[255], g = 0;
         for (uint32_t j = 0; j + 1 < k; j++) {
             uint32_t d = (uint32_t)((ages[j] - ages[j + 1]) * 1000.0);
@@ -745,6 +762,7 @@ void rateStatus() {
         said++;
         logf("  %5d %7u %7u %7u %7u   %u, %u, %u%s", i, k, med, mx, pairs, o[0], o[1], o[2], i == 0 ? "  (the first slot: the player's, as a rule)" : "");
     }
+    logf("  %d bodies had a pose job in the last 2 s (%u jobs between them); med/max ms are the gaps of one body's jobs, 0 for a single one", bodies, jobs);
     logf("  the engine asked to update the animation of the people on stage: %u times (fupdate)", askedUpdate.load());
 }
 // ---- jjerk: what the engine does with one body while it jerks. The dev command takes the seconds (three) and the person's track
@@ -1174,6 +1192,7 @@ static uintptr_t hkPoseJob(uintptr_t job) {
         const uint16_t* rec = (const uint16_t*)*(uintptr_t*)(job + 0x38);
         Slot* s = frame && rec && st ? find(st) : nullptr;
         if (s) {
+            face::onPoseJob((int)(s - g_slots), job);  // the face beside this body (task 2а): its pose step reads and writes with this hook — MinHook allows one detour per address
             if (syncIs((int)(s - g_slots))) logf("sync: pose job %.4f frame %u sample %u clip %.4f", nowSec(), frameNo(), s->sampleSeq.load(std::memory_order_relaxed), (double)s->clipAt.load(std::memory_order_relaxed));
             if (perf) s->owner.store(perf - 0xB0, std::memory_order_relaxed);
             g_jobs[0].fetch_add(1, std::memory_order_relaxed);
@@ -1286,6 +1305,43 @@ static void handle(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, b
 }
 static bool handleGuarded(Slot* s, uintptr_t st, uint8_t* frame, const uint16_t* rec, bool kindred, int unset, bool replayOnly) {
     __try { handle(s, st, frame, rec, kindred, unset, replayOnly); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// ---- task 18, from Vice Editor's feedCloth (posehook.cpp): the cloth and hair of a body are worked out from their own job, and
+// left to the engine they followed the body's idle while the recording held it — worst on a body aloose let the freeze go of (the
+// cloth and hair of an unfrozen body broke, tasks.md 18/19). The recording is written into the cloth frame too when the job is the
+// body's own: its layout the component's, as many bytes as the frame the body's last pose job named. Off unless "acloth 1".
+static std::atomic<uint32_t> g_clothJobs{0}, g_clothFed{0}, g_clothOdd{0};
+static std::atomic<bool> g_clothFault{false};
+void onClothJob(uintptr_t job) {
+    if (!g_cfg.actorClothFeed || g_clothFault.load(std::memory_order_relaxed)) return;
+    __try {
+        uintptr_t frame = *(uintptr_t*)(job + 0x28);
+        const uint8_t* layout = *(const uint8_t**)(job + 0x30);
+        const uint8_t* component = *(const uint8_t**)(job + 0x38);
+        if (!frame || !layout || !component) return;
+        const uint8_t* a = *(const uint8_t**)(component + 0x98);
+        const uint8_t* b = a ? *(const uint8_t**)(a + 0x80) : nullptr;
+        uintptr_t st = b ? *(uintptr_t*)(b + 0x40) : 0;
+        if (!st) return;
+        Slot* s = find(st);
+        uintptr_t jst = 0, jframe = 0, jrec = 0;
+        uint32_t tbytes = 0;
+        bool mine = s && s->replay.load(std::memory_order_acquire) && jobFrameOf(*s, jst, jframe, jrec, tbytes) && jst == st && jrec && tbytes;
+        bool same = mine && *(uint64_t*)(layout + 0x28) == *(uint64_t*)(component + 8 + 0x28) && *(uint32_t*)(layout + 0x34) == tbytes && *(uint32_t*)(layout + 0x34) == *(uint32_t*)(component + 8 + 0x34);
+        if (!same) {  // not a body on stage, or its layout is not the component's: left to the game, as Vice Editor leaves them too
+            uint32_t n = g_clothOdd.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n == 200 && g_cfg.diagnostics && !g_clothFed.load(std::memory_order_relaxed))
+                logf("200 cloth jobs are not of the bodies on stage (their layout is not the component's, or no replay of them): nothing fed to the cloth (the test acloth)");
+            return;
+        }
+        g_clothJobs.fetch_add(1, std::memory_order_relaxed);
+        if (handleGuarded(s, st, (uint8_t*)frame, (const uint16_t*)jrec, false, earlyUnset.load(std::memory_order_relaxed), true)) {
+            if (g_clothFed.fetch_add(1, std::memory_order_relaxed) == 0 && g_cfg.diagnostics)
+                logf("cloth job of the body in slot %d: the recording is fed to the cloth frame too (the test acloth)", (int)(s - g_slots));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (!g_clothFault.exchange(true)) logf("a cloth job faulted: the feeding of the cloth is off for good (the test acloth)");
+    }
 }
 // The engine poses the same bones once more into copies (the animation director's own frame among them), and hair, lashes and cloth
 // are worked out from those: left to the engine they showed the body's own idle animation while the body stood in the clip's pose
@@ -1518,6 +1574,7 @@ bool install() {
             if (c == MH_OK) c = MH_EnableHook(game::base + S_COPY_JOB.rva);
             d = MH_CreateHook(game::base + S_POSE_JOB.rva, (void*)&hkPoseJob, (void**)&g_origPoseJob);
             if (d == MH_OK) d = MH_EnableHook(game::base + S_POSE_JOB.rva);
+            if (d == MH_OK) face::poseStepOn();  // the faces' pose step runs with this hook (face.cpp): the cloth step yields to it, as in Vice Editor
         }
         logf("the copy job of a skeleton, hooked: %s; the pose job: %s", MH_StatusToString(c), MH_StatusToString(d));
         logf("the recording goes into the pose frame of a body held before the copies are made out of it (earlyc 0 turns it off)");
@@ -1583,6 +1640,7 @@ int acquire() {
 }
 void release(int i) {
     if (i < 0) return;
+    face::unbind(i);  // the face beside the body goes with it (task 2а)
     g_slots[i].replay = g_slots[i].want = false;
     g_slots[i].state = 0;
     g_slots[i].owner = 0;
@@ -1590,7 +1648,12 @@ void release(int i) {
     g_slots[i].ringN = 0;
     g_slots[i].used = false;
 }
-void setSkeleton(int i, uintptr_t st) { if (i >= 0 && g_slots[i].state != st) g_slots[i].state = st; }
+void setSkeleton(int i, uintptr_t st) {
+    if (i >= 0 && g_slots[i].state != st) {  // asked every tick; only a change binds the face again (task 2а)
+        g_slots[i].state = st;
+        face::bind(i, st, g_slots[i].replay.load(std::memory_order_relaxed));
+    }
+}
 void setDressed(int i, bool on) { if (i >= 0) { g_slots[i].dressed = on; if (on) g_slots[i].told = {}; } }  // told of the map again once dressed
 void requestCapture(int i) { if (i >= 0) { g_slots[i].done = false; g_slots[i].want.store(true, std::memory_order_release); } }
 bool takeCapture(int i, Frame& out) {
@@ -1624,6 +1687,7 @@ void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at, const
     bool mapped = mapSkeleton(s, l);  // this skeleton's groups against the layout
     s.replay.store(true, std::memory_order_release);
     ReleaseSRWLockExclusive(&s.lock);
+    face::bind(i, s.state.load(std::memory_order_relaxed), true);  // the face of this body is driven from now on (task 2а); not under the slot's lock: bind may wait for a pass
     if (mapped && s.dressed && !s.dressTold && s.groups > 1) {  // once dressed: which garment of the recording each of its garments takes
         s.dressTold = true;
         std::string m;
@@ -1640,7 +1704,7 @@ void setReplay(int i, const Layout& l, std::vector<Bone>& bones, float at, const
                  groupList(l.groups.data(), (unsigned)l.groups.size()).c_str(), s.groups, groupList(s.pg, s.groups).c_str(), missing, body ? "; the body differs in size and goes by index" : "");
     }
 }
-void clearReplay(int i) { if (i >= 0) g_slots[i].replay = false; }
+void clearReplay(int i) { if (i >= 0) { g_slots[i].replay = false; face::unbind(i); } }  // the face is left to the game with the body (task 2а); the next setReplay binds it again
 void trace(float seconds) {
     static bool tried = false;
     if (!tried) {

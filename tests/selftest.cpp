@@ -1,6 +1,11 @@
 // Checks of the parts that need no game: maths, camera blending, timeline, files, pose compression.
 #include "clip.h"
+#include "facedata.h"
+#include "facetrack.h"
+#include "wheels.h"
+#include "dust.h"
 #include <cstdlib>
+#include <limits>
 
 static int bad;
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad++; } } while (0)
@@ -423,6 +428,10 @@ int main() {
             real.push_back(at);
             k.cam.push_back({at + off, {at * 30, 0, 2}, {}, 50});
             k.tracks[0].x.push_back({at + off, {at * 30, 5, 0}, {}});
+            WheelKey wk;
+            wk.t = at + off;
+            k.tracks[0].wheels.push_back(wk);
+            k.tracks[0].steer.push_back({at + off, 0.f});
             k.tracks[1].x.push_back({at + off, {200 - at * 12, 10, 0}, {}});
             if (at > 4) k.tracks[2].x.push_back({at + off, {125, 15, 0}, {}});
         }
@@ -431,6 +440,10 @@ int main() {
         steadyTimes(k);
         printf("frame times off by up to %.2f ms, then %.2f ms\n", before, worst());
         CHECK(worst() < 1.2f && worst() < before / 5);
+        for (size_t i = 0; i < k.tracks[0].x.size(); ++i) {
+            CHECK(near_(k.tracks[0].wheels[i].t, k.tracks[0].x[i].t));
+            CHECK(near_(k.tracks[0].steer[i].t, k.tracks[0].x[i].t));
+        }
         V3 a;
         Quat b;
         CHECK(!k.tracks[2].at(2, a, b));
@@ -520,6 +533,153 @@ int main() {
     CHECK(doorAsk(0.f, 0.f, false) == kDoorNothing && doorAsk(0.3f, 0.f, false) == kDoorMove && doorAsk(0.49f, 0.3f, true) == kDoorNothing);
     CHECK(doorAsk(0.6f, 0.3f, true) == kDoorMove && doorAsk(1.f, 0.6f, true) == kDoorMove && doorAsk(0.f, 1.f, true) == kDoorShut && doorAsk(0.f, 0.f, true) == kDoorNothing);
     CHECK(doorAsk(0.01f, 0.5f, true) == kDoorShut && doorAsk(0.9f, 0.3f, true) == kDoorMove);
+
+    // wheels (task 17): travel from the car's own keys, each wheel's recorded angle and spin, steering and suspension
+    {
+        Track v;
+        v.type = 1;
+        v.x = {{0.f, {0, 0, 0}, quatFromEuler({})}, {1.f, {0, 2, 0}, quatFromEuler({})}, {2.f, {0, 102, 0}, quatFromEuler({})}};  // the last is a teleport, not 100 m of rolling
+        auto travel = wheels::travelOf(v);
+        CHECK(travel.size() == 3 && near_(travel[0], 0) && near_(travel[1], 2) && near_(travel[2], 2));
+        float rolled = 0, ahead = 0;
+        CHECK(wheels::motionAt(v, travel, 1.5f, rolled, ahead) && near_(rolled, 2) && near_(ahead, 0));
+        CHECK(wheels::motionAt(v, travel, 0.5f, rolled, ahead) && near_(rolled, 1) && near_(ahead, 2));
+        Track extended = v;
+        extended.from = -1; extended.to = 3; extended.vIn = {0, 2, 0}; extended.vOut = {0, 2, 0};
+        CHECK(wheels::motionAt(extended, travel, -0.5f, rolled, ahead) && near_(rolled, -1) && near_(ahead, 2));
+        CHECK(wheels::motionAt(extended, travel, 2.5f, rolled, ahead) && near_(rolled, 3) && near_(ahead, 2));
+        v.wheels = {{0.f, {0, 0, 0, 0, 0, 0}, {1, 2, 3, 4, 5, 6}, {}, false},
+                    {0.4f, {-2, -4, -6, -8, -10, -12}, {3, 4, 5, 6, 7, 8}, {wheels::packSpring(0.f, 1.f), wheels::packSpring(0.5f, 2.f), 0, 0, 0, 0}, true}};
+        WheelKey w;
+        Track sparse = v;
+        sparse.wheels[1].t = 2.f;
+        CHECK(!wheels::sampleWheel(sparse, 1.f, w));  // nobody drove it between these two looks: use travel, not a long wheel blend
+        CHECK(wheels::sampleWheel(v, 0.2f, w) && near_(w.angle[0], -1) && near_(w.spin[0], 2) && near_(w.angle[5], -6) && near_(w.spin[5], 7));
+        float up[2];
+        wheels::unpackSpring(w.springs[1], up);
+        CHECK(w.suspension && near_(up[0], 0.5f) && near_(up[1], 2.f));
+        CHECK(wheels::sampleWheel(v, -0.1f, w) && near_(w.angle[0], 0) && near_(w.spin[0], 1));
+        CHECK(wheels::sampleWheel(v, 0.5f, w) && near_(w.angle[0], -2) && near_(w.spin[0], 3));
+        v.steer = {{0.f, -0.5f}, {2.f, 0.5f}};
+        float steer = 0;
+        CHECK(wheels::sampleSteer(v, 1.f, steer) && near_(steer, 0));
+        CHECK(wheels::packSpring(-1.f, 3.f) == wheels::packSpring(0.f, 2.f));
+
+        // task 7: the vehicle's condition — windows, a tyre, a torn door, the siren, and the dirt; picked by time, and through the file
+        v.damage = {{0.f, 0, 0.f}, {1.f, (1u << 2) | (1u << 9) | (1u << 18) | (1u << 24), 0.4f}};
+        CHECK(v.damageAt(0.5f) == &v.damage[0] && v.damageAt(1.5f) == &v.damage[1]);
+        CHECK(v.damageAt(1.5f)->bits == ((1u << 2) | (1u << 9) | (1u << 18) | (1u << 24)) && near_(v.damageAt(1.5f)->dirt, 0.4f));
+
+        dust::Rule r{0x11, 0x22, 0x33, 10, 2, 4, 1, 5, 20, 3, 8, 0.2f, 0.8f};
+        CHECK(near_(dust::part(5, 2, 4), 1) && near_(dust::part(1, 2, 4), 0) && near_(dust::part(3, 2, 4), 0.5f));
+        CHECK(dust::on(false, 2, 2) && !dust::on(false, 1.9f, 2) && dust::on(true, 1.6f, 2) && !dust::on(true, 1.5f, 2));
+        CHECK(near_(dust::heading(0, 1), 0) && near_(dust::heading(1, 0), -90));
+        float sliding[2];
+        dust::sliding(1, 2, 3, 0.5f, sliding);
+        CHECK(near_(sliding[0], 1) && near_(sliding[1], 0.5f));
+        auto way = dust::way(false, 0, -1);
+        CHECK(near_(way.a, 0) && near_(way.b, 1));
+        way = dust::way(true, 0, -1);
+        CHECK(near_(way.a, 0) && near_(way.b, 1));
+        CHECK(near_(dust::camAngle(r, 0, 0, 1), 0) && near_(dust::camAngle(r, 0, 0, -1), 1));
+
+        Clip wc;
+        wc.id = wc.name = "selftest wheels";
+        wc.duration = 2;
+        wc.tracks.push_back(v);
+        CHECK(saveClip(wc));
+        auto wl = loadClip("selftest wheels");
+        CHECK(wl && wl->version == 16 && wl->tracks.size() == 1 && wl->tracks[0].wheels.size() == 2 && wl->tracks[0].steer.size() == 2);
+        if (wl && wl->tracks.size() == 1) {
+            CHECK(wheels::sampleWheel(wl->tracks[0], 0.2f, w) && near_(w.angle[0], -1) && near_(w.spin[5], 7));
+            CHECK(wheels::sampleSteer(wl->tracks[0], 1.f, steer) && near_(steer, 0));
+            CHECK(wl->tracks[0].damage.size() == 2 && wl->tracks[0].damageAt(0.5f)->bits == 0);
+            const DamageKey* dk = wl->tracks[0].damageAt(1.5f);
+            CHECK(dk && dk->bits == ((1u << 2) | (1u << 9) | (1u << 18) | (1u << 24)) && near_(dk->dirt, 0.4f));
+        }
+        deleteClip("selftest wheels");
+    }
+
+    // faces (task 2а): the half-floats, the recorder's dedup and hold, the playback interpolation and the file block
+    for (float f : {0.f, 1.f, -1.f, 0.5f, -0.25f, 3.14159f, -100.f, 65504.f, -65504.f, 6e-5f, 1e-6f}) {
+        uint16_t h = face::pack(f);
+        float u = face::unpack(h);
+        CHECK(std::abs(u - f) <= 2e-3f * std::max(1.f, std::abs(f)) + 1e-6f);  // within a half-float's three digits
+    }
+    CHECK(face::pack(std::numeric_limits<float>::quiet_NaN()) == face::kRest && std::isnan(face::unpack(face::kRest)));
+    CHECK(face::pack(1e30f) == uint16_t(0x7BFFu) && face::unpack(face::pack(-1e30f)) < 0.f);  // beyond the range: the largest, kept's sign
+    CHECK(face::pack(std::numeric_limits<float>::infinity()) != face::kRest);
+
+    face::Id a1{1u, 0u, 1u}, a2{2u, 0u, 2u};  // one number, then two (the second kind is two)
+    face::Now n1{{a1, a2}, {face::pack(0.5f), face::pack(-0.5f), face::pack(0.25f)}};
+    face::Now n2{{a1, a2}, {face::pack(0.75f), face::pack(-0.5f), face::pack(0.25f)}};  // one number changed
+    face::Now n3{{a1}, {face::pack(0.5f)}};  // another set of ids: a new track
+    face::Recorder fr;
+    CHECK(face::width(n1.ids) == 3 && n1.v.size() == 3);
+    fr.add(7, 0.f, n1);
+    fr.add(7, 0.5f, n1);  // the same as the last: left out, but held for the next change
+    CHECK(fr.tracks().size() == 1 && fr.tracks()[0].t.size() == 1);
+    fr.add(7, 1.f, n2);  // the hold draws the last sample out over the gap
+    CHECK(fr.tracks().size() == 1 && fr.tracks()[0].t.size() == 3);
+    CHECK(fr.tracks()[0].v[0] == face::pack(0.5f) && fr.tracks()[0].v[1] == face::pack(-0.5f));
+    CHECK(fr.tracks()[0].v[3] == face::pack(0.5f) && fr.tracks()[0].v[6] == face::pack(0.75f));  // the hold repeats the last, then the change lands
+    fr.add(8, 0.f, n1);  // another person's face of the same ids: its own track
+    CHECK(fr.tracks().size() == 2);
+    fr.add(7, 2.f, n3);  // the ids changed under 7: a new track, the old one stays
+    CHECK(fr.tracks().size() == 3 && fr.tracks()[0].ids == n1.ids && fr.tracks()[2].ids == n3.ids);
+    face::Now empty;
+    fr.add(9, 0.f, empty);  // nothing to say: left out
+    CHECK(fr.tracks().size() == 3);
+
+    face::Recorder fr2;  // for the playback: two samples, 0 and 2
+    fr2.add(3, 0.f, face::Now{{a1}, {face::kRest}});
+    fr2.add(3, 2.f, face::Now{{a1}, {face::pack(1.f)}});
+    const auto& tr = fr2.tracks();
+    face::Now got;
+    CHECK(face::at(tr, 3, -1.f, got) && got.v[0] == face::kRest);  // before the first sample: it is held (as Vice Editor does)
+    CHECK(!face::at(tr, 99, 1.f, got));  // another person
+    CHECK(face::at(tr, 3, 0.9f, got) && got.ids == n3.ids);
+    CHECK(got.v[0] == face::kRest);  // f < 0.5: the nearest is the not set one
+    CHECK(face::at(tr, 3, 1.4f, got) && got.v[0] == face::pack(1.f));  // past the halfway: the set one
+    fr2.add(3, 4.f, face::Now{{a1}, {face::pack(0.f)}});
+    CHECK(face::at(fr2.tracks(), 3, 3.f, got) && std::abs(face::unpack(got.v[0]) - 0.5f) < 2e-3f);  // between 1 and 0: the middle
+    CHECK(face::at(fr2.tracks(), 3, 5.f, got) && got.v[0] == face::pack(0.f));  // past the last sample: it is held (as Vice Editor does)
+
+    auto blob = face::write(fr.tracks());  // three tracks, two sets of ids in the file
+    std::vector<face::Track> back;
+    CHECK(!blob.empty() && face::read(blob.data(), blob.size(), back));
+    CHECK(back.size() == fr.tracks().size());
+    for (size_t i = 0; i < back.size() && i < fr.tracks().size(); i++) {
+        const auto& x = fr.tracks()[i];
+        CHECK(back[i].entity == x.entity && back[i].ids == x.ids && back[i].t == x.t && back[i].v == x.v);
+    }
+    std::vector<face::Track> junk;
+    CHECK(!face::read(blob.data(), 5, junk) && junk.empty());  // too short: nothing
+    auto clip0 = face::write({});
+    CHECK(face::read(clip0.data(), clip0.size(), back) && back.empty());
+
+    // the layout's facial tracks (facetrack.h), read from a made-up table
+    std::vector<uint8_t> table(12 * 4, 0), layout(0x38, 0);
+    auto putU64 = [](std::vector<uint8_t>& b, size_t at, uint64_t v) { memcpy(&b[at], &v, 8); };
+    auto putU32 = [](std::vector<uint8_t>& b, size_t at, uint32_t v) { memcpy(&b[at], &v, 4); };
+    auto putU16 = [](std::vector<uint8_t>& b, size_t at, uint16_t v) { memcpy(&b[at], &v, 2); };
+    uint64_t key0 = uint64_t(facetrack::kFacial) << 32 | 7u;  // a facial track, id 7
+    putU64(table, 0, key0); table[8] = 4; putU16(table, 10, 3);  // one number, at 3
+    uint64_t key1 = uint64_t(facetrack::kSecond) << 32 | 9u;
+    putU64(table, 12, key1); table[20] = 3; putU16(table, 22, 10);  // two numbers, at 10
+    uint64_t key2 = 0x1234ull << 32 | 1u;
+    putU64(table, 24, key2); table[32] = 4; putU16(table, 34, 0);  // another kind of track: left out
+    uint64_t key3 = uint64_t(facetrack::kFacial) << 32 | 8u;
+    putU64(table, 36, key3); table[44] = 4; putU16(table, 46, 16);  // beyond the frame's numbers (at+width > floats): left out
+    putU64(layout, 0, uint64_t(table.data()));
+    putU32(layout, 0x30, 4);   // four entries
+    putU32(layout, 0x34, 64);  // 64 bytes of numbers: 16 of them
+    facetrack::Track found[facetrack::kMax];
+    size_t nf = facetrack::find(layout.data(), found);
+    CHECK(nf == 2 && found[0].id == uint32_t(key0) && found[0].floats == 1 && !found[0].second && found[0].at == 3);  // the id is the key's low half
+    CHECK(found[1].id == uint32_t(key1) && found[1].floats == 2 && found[1].second && found[1].at == 10);
+    std::vector<uint8_t> bare(0x38, 0);
+    CHECK(facetrack::find(bare.data(), found) == 0);  // no table: nothing
 
     Project pr;
     pr.name = "Self test";

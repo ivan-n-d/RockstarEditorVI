@@ -3,6 +3,7 @@
 #include "common.h"
 #include "pose.h"
 #include "car.h"
+#include "facedata.h"
 
 // ---- clips ------------------------------------------------------------------------------------------------
 struct XKey { float t; V3 p; Quat q; };
@@ -16,6 +17,20 @@ struct Bang {  // an explosion of the recording (fx.cpp): when, where, of what k
 };
 struct WornKey { uint8_t key[12]; uint32_t category = 0; };  // a piece a person wears: the game's 12-byte key of it (it starts with the item and ends in 0xFF), and its category
 struct HandKey { float t; uint32_t key; };  // what a person holds from t on: the key GET_CURRENT_PED_WEAPON gives (0 or Unarmed: nothing)
+constexpr int kWheelCountMax = 6;
+struct WheelKey {  // a vehicle's wheels at t; angles are unwrapped, spin is rad/s (task 17)
+    float t = 0;
+    float angle[kWheelCountMax] = {};
+    float spin[kWheelCountMax] = {};
+    uint32_t springs[kWheelCountMax] = {};  // two clamped floats per wheel, packed by wheels::packSpring
+    bool suspension = false;
+};
+struct SteerKey { float t = 0; float value = 0; };  // the driver's steering input
+struct DamageKey {  // a vehicle's condition at t (task 7, clip version 16), as Vice Editor reads it: windows 0..7 | tyres << 8 | broken doors << 16 | siren << 24
+    float t = 0;    // when it was read
+    uint32_t bits = 0;
+    float dirt = 0;  // its dirt level 0..1
+};
 
 // A vehicle's door on playback: the game is asked of it only when its place moves by a fifth, or it opens or shuts.
 enum DoorAsk { kDoorNothing, kDoorShut, kDoorMove };
@@ -54,6 +69,9 @@ struct Track {
     car::Look look;  // vehicles
     std::vector<car::LightKey> lights;
     std::vector<DoorKey> door;  // vehicles
+    std::vector<WheelKey> wheels;  // vehicles: each wheel's angle, spin and suspension (clips of version 15)
+    std::vector<SteerKey> steer;  // vehicles: the driver's steering input (clips of version 15)
+    std::vector<DamageKey> damage;  // vehicles: its condition — windows, tyres, broken doors, siren, dirt (clips of version 16, task 7)
     float wrecked = -1.f;      // vehicles: from when on it is a wreck (not driveable any more); -1: never, -2: seen so once (clips of version 7 keep -1 or a time)
     std::vector<HandKey> hand;  // people
     std::vector<StateKey> states;  // people: what they were doing (clips of version 8)
@@ -62,6 +80,7 @@ struct Track {
     pose::Track pose;
     uint32_t lightsAt(float t) const;
     const DoorKey* doorsAt(float t) const;  // the last one taken at or before t
+    const DamageKey* damageAt(float t) const;  // the vehicle's condition as of t: the last key taken at or before t
     float doorEnd(size_t k, int door) const;  // where that door is going from sample k on: it keeps moving up to there
     const HandKey* handAt(float t) const;
     const StateKey* stateAt(float t) const;  // the last one taken at or before t
@@ -98,6 +117,7 @@ struct Clip : ClipInfo {
     std::vector<Track> tracks;
     std::vector<Bang> bangs;  // the explosions, by time (clips of version 6)
     std::vector<FxKey> fxs;   // the particle effects, by time (clips of version 9)
+    std::vector<face::Track> faces;  // the people's faces, keyed by track index (clips of version 14; task 2а, Vice Editor's FAC1 block)
     int objects = 0;          // tracks of loose things that moved (type 2), counted, not in the file
     CamPose gameCam(float t) const;
     size_t bytes() const;

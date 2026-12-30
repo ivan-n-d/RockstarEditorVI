@@ -7,16 +7,42 @@
     python tools/exe_tool.py <exe> refs <rva-hex>                                 the code that refers to that address (a minute)
     python tools/exe_tool.py <exe> find "<bytes with ? for any>"                   the rvas a byte pattern is found at
     python tools/exe_tool.py <exe> bytes <rva-hex> <n>                             n bytes as a Site line for src/sites.h
+    python tools/exe_tool.py <exe> cat <hash> [<hash> ...]                        the native-map catalog entry for each id (name + rva)
+    python tools/exe_tool.py <exe> catname <name> [<name> ...]                  the catalog entry by canonical name
+    python tools/exe_tool.py <exe> verify                                       compare the catalog rvas with the scanned handlers
 
-`-` for the exe stands for the one named in the environment variable GAME_EXE. The first build this was used on is the
-Xbox Series 1.0.2.1; see docs/notes.md.
+The native-map catalog (`profiles/natives.1.0.2.1.json` in the VISE bundle, or the path in
+NATIVE_MAP) is the rage.tools/vi-natives list for build 1.0.2.1 with handler RVAs verified against the image.
+It is read only when a command needs it; `natives` above keeps working from the scan alone.
 """
 import os
 import struct
 import sys
 
+import json
 import pefile
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64
+
+def catalog_path():
+    """The native-map JSON: beside the VISE bundles, or the path in NATIVE_MAP."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.environ.get("NATIVE_MAP", "")]
+    for parent in (os.path.dirname(here), os.path.dirname(os.path.dirname(here))):
+        for bundle in ("VISE-Runner-Bundle-1.1.0-windows-x64", "VISE-Offline-Luau-0.1.0-windows-x64"):
+            cands.append(os.path.join(parent, bundle, "profiles", "natives.1.0.2.1.json"))
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    sys.exit("the native-map catalog was not found: set NATIVE_MAP to profiles/natives.1.0.2.1.json")
+
+def load_catalog():
+    with open(catalog_path(), encoding="utf-8") as f:
+        d = json.load(f)
+    by_hash, by_name = {}, {}
+    for n in d["natives"]:
+        by_hash[int(n["hash"], 16)] = n
+        by_name[n["name"]] = n
+    return by_hash, by_name
 
 
 class Exe:
@@ -93,11 +119,43 @@ def listing(exe, rva, size, stop_at_ret=True, max_insn=600):
 
 def main():
     args = sys.argv[1:]
-    if len(args) < 3:
+    if len(args) < 2:
+        print(__doc__)
+        return 1
+    cmd, rest = args[1], args[2:]
+    if cmd in ("cat", "catname", "verify"):
+        # no title image needed: the catalog alone answers
+        if cmd == "cat":
+            by_hash, _ = load_catalog()
+            for a in rest:
+                nat = int(a, 16)
+                n = by_hash.get(nat)
+                print("%016X -> %s" % (nat, "%s rva %s" % (n["name"], n["rva"]) if n else "not in catalog"))
+        elif cmd == "catname":
+            _, by_name = load_catalog()
+            for name in rest:
+                n = by_name.get(name)
+                print("%s -> %s" % (name, "%016X rva %s" % (int(n["hash"], 16), n["rva"]) if n else "not in catalog"))
+        else:  # verify needs the image, loaded below
+            pass
+        if cmd != "verify":
+            return 0
+    if len(args) < 3 and cmd != "verify":
         print(__doc__)
         return 1
     exe = Exe(os.environ["GAME_EXE"] if args[0] == "-" else args[0])
-    cmd, rest = args[1], args[2:]
+    if cmd == "verify":
+        by_hash, _ = load_catalog()
+        found = exe.scan_natives()
+        ok = bad = 0
+        for h, n in by_hash.items():
+            if h in found and found[h] == int(n["rva"], 16):
+                ok += 1
+            elif h in found:
+                bad += 1
+                print("mismatch: %016X %s catalog %s scan %X" % (h, n["name"], n["rva"], found[h]))
+        print("%d catalog rvas agree with the scan, %d disagree, %d not scanned" % (ok, bad, len(by_hash) - ok - bad))
+        return 0
     if cmd == "natives":
         found = exe.scan_natives()
         print("%d ids bound" % len(found))
@@ -105,7 +163,7 @@ def main():
             nat = int(a, 16)
             r = found.get(nat, "missing")
             print("%016X -> %s" % (nat, ("%X" % r) if isinstance(r, int) else r))
-    elif cmd == "bytes":
+    if cmd == "bytes":
         rva, n = int(rest[0], 16), int(rest[1])
         b = exe.read(rva, n)
         print('inline constexpr Site S_{"NAME",0x%X,%d,{%s}};' % (rva, n, ",".join("0x%02x" % x for x in b)))

@@ -129,6 +129,14 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     IS_FROZEN = 0xA848BFF0F7C2B682, GAME_PAUSED = 0xD74E21B50513F772,
     VEHICLE_DOOR_BROKEN = 0xFD52CBFD168644A9, SET_VEHICLE_DOOR_OPEN = 0x5B98DBEDAAF31C6D, VEHICLE_DOORS_SHUT = 0xA4EE0DA55B00329B,
     SET_VEHICLE_DOOR_CONTROL = 0x457EB1302A80EF14, SET_VEHICLE_DOOR_SHUT = 0xE02F15F695C3DB46,
+    // a vehicle's condition (task 7): the set Vice Editor reads with (its nat.h, the same openrage natives); a window already not
+    // intact when a car is first seen is missing or rolled down, not broken (an undamaged car read 0x3C there)
+    WINDOW_INTACT = 0xC1FA4ED3F186EF59, SMASH_WINDOW = 0x6E20D1C36CF323AE, REMOVE_WINDOW = 0xEA0D220E8BA0EA5D,  // (vehicle, window 0..7)
+    TYRE_BURST = 0x0522993D57192214, BURST_TYRE = 0x7EBEF0D1E7E88C8D,  // (vehicle, wheel 0..7, false); the burst takes a speed to fix at
+    BREAK_DOOR = 0x5E39287F699930DF,  // (vehicle, door, true): the door off for good
+    DIRT_GET = 0x08DEC77710F86AAA, DIRT_SET = 0x116EA2F58A73CB9F,  // (vehicle) its dirt level 0..1
+    VEHICLE_FIXED = 0x562E51A9867EED7D,  // (vehicle): repaired whole — the way back is undone when the clip is sought back
+    SIREN_ON = 0x2BD8340A7E0612F6, SET_SIREN = 0xBF8DB1700AE93DC1,
     // what a person wears (look.cpp; the working names are ViceHook's)
     OUTFIT_MAKE = 0xF3C87E2F9F2FF6B1, OUTFIT_COPY_PED = 0xB50C7619AE6B8700, OUTFIT_LOOK = 0xAFA09F8BEEEE7FB7, OUTFIT_LOADED = 0xFCB8DFE9665755DB,
     OUTFIT_WEAR = 0x33E80177B03DA5B6, OUTFIT_RELEASE = 0x8D7FC24751107432,
@@ -136,6 +144,7 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     SET_VEHICLE_BODY_HEALTH = 0x0D73985FAA33551B, SET_VEHICLE_ENGINE_HEALTH = 0x74B9AB107423A466, SET_ENTITY_VELOCITY = 0x91692E90E3664484,
     SET_PED_INTO_VEHICLE = 0x61E3F9C208A4F29D, WARP_PED_OUT_OF_VEHICLE = 0x44C88ED01F49E127,  // seat -1 driver, n passenger, -2 the first free
     IS_PED_IN_ANY_VEHICLE = 0xE2DA35F466854298, IS_PED_IN_VEHICLE = 0xD86446245C11B5F8, GET_SEAT_PED_IS_USING = 0xDDD5FF1AB18934A8,
+    GET_VEHICLE_PED_IS_USING = 0xE5D157829F6B52FE,
     IS_PED_DEAD_OR_DYING = 0x7736AFC7CCE82124, IS_PED_RAGDOLL = 0xA7E3A4AAB81B1688, IS_PED_STILL = 0x1070FE7F53D6DAC1, IS_PED_WALKING = 0xD464F8E521B3E7B4,
     IS_PED_RUNNING = 0xE890D75D3AD79003, IS_PED_SPRINTING = 0xD3F03E97A81BA832, GET_ENTITY_SPEED = 0x5ACC207E04945AEF,
     CLEAR_AREA = 0x15882A4EC477D569,  // (place, radius, flags): flag 8 the ambient vehicles of the sphere (the player's, missions' and ours kept)
@@ -149,6 +158,13 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     PTF_AT_PLACE_KEYED = 0x98DF1D7AC33CD18C,   // the same for the other family (the engine's own keyed rules): a handle comes back, to let it go by
     PTF_REMOVE = 0x863676D6BA6A670A,           // (handle, false)
     PTF_EXISTS = 0x9E1770D5622A500A,           // (handle): the game still has it
+    FX_ON_ENTITY = 0x5841BD5608DDAE5Full,      // (effect, entity, local offset, turn radians, scale, flags, seed)
+    FX_STOP = 0xF774ECC4DD68F0C5,              // (handle, false)
+    FX_EVOLVE = 0x4F05327FC98B0C76,            // (handle, named parameter, value, false)
+    FX_OFFSETS = 0x36B017C42C5B56A0,           // (handle, local offset, turn radians)
+    GROUND_MATERIAL = 0x004F7197441A49C1,      // (place, flags..., ground z, material hash, flags)
+    BONE_BY_NAME = 0x3893EDB145357016,         // (entity, name hash)
+    ENTITY_BONE_POSITION = 0xCB97E35A7D305AF1, // (entity, bone index)
     // what a thing is to the population (Kerosene's research, read in game): 1 to 5 the random kinds of the street, 7 a mission's;
     // IS_ENTITY_A_MISSION_ENTITY is true of ordinary traffic in this game
     ENTITY_POPULATION_TYPE = 0x492847A4521D779D,
