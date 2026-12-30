@@ -1,4 +1,4 @@
-# Поиск в сети: нативы повреждений/деформации кузова (30.12.2026, ред. 2)
+# Поиск в сети: нативы повреждений/деформации кузова (30.12.2026, ред. 3)
 
 > Проверено по всем доступным источникам билда 1.0.2.1. Вопрос: есть ли нативы (или offset'ы) для
 > попанельной деформации «вмятин», которых не хватает в задаче 7. Ответ: **нет ни в одном из публичных
@@ -64,6 +64,37 @@
   deform-поведению транспорта; стоит попробовать на машинах клипа в следующей сборке (дёшево: один
   натив, guarded).
 
+## Script Hook VI (по просьбе пользователя, ред. 3): не поможет — новых нативов нет
+
+Пройшены все найденные проекты ScriptHook VI на GitHub:
+
+- **jamubc/ScriptHookVI** (pushed 26.11) — только движок; README прямо говорит: «contains no data
+  about any game: no addresses, no native function names and no build tables». Как источник
+  нативов бесполезен.
+- **nanoeray/ScriptHookVI** (pushed 15.12, ★5) — хук в духе ScriptHookV для Xbox title build
+  930.048.020 под рантаймами darner/larp/VIctory Bogdy; `sdk/natives.h` — typed-обёртки,
+  **6829 хэшей: набор побитово идентичен нашему VISE-профилю** (расхождений в обе стороны — 0).
+  В шапке credits: «GTA VI NativeDB from ScriptHook VI (modpapi/scripthook-vi), CC BY 4.0».
+  `IS_VEHICLE_WINDOW_INTACT 0xC1FA4ED3F186EF59` — тот же хэш, что у нас. DEFORM/CRUSH — нет.
+- **GTAVIMod/Gloss-Hook-VI** (pushed 04.12) — `sdk/natives.h`: также ровно 6829 хэшей.
+- **larpingvibecoder/gta-vi-scripthook** (pushed 23.11) — БД не распространяет: «ships the format
+  and the tools; you build your database from your own copy of the game» (natives.tsv + генератор).
+- **vi-city/vi-scripthook** (pushed 10.12) — только генератор (`types.tsv` = имена типов), хэш-данных нет.
+- **Lechefdev/chiev-vi** (тренер, ★64, pushed 15.12) — распространяет полную NativeDB
+  `nativedb/db/1794606036/` (natives.json 6.2 МБ, coverage.md, validation.md; NATIVEDB.md написан
+  25.11): **6829 нативов = все обработчики в exe**, 6800 вызываются shipped-скриптами, 2258
+  именованы (verified-high 20, verified-medium 18, verified-descriptive 22, **verified-deny 2 —
+  «must never be called»**, corroborated 1165, inferred-high 41…). Валидация: layout-order naming
+  95.2% консистентна (5 seeds × 300 held-out). Тот же pe_timestamp 1794606036 — та же таблица,
+  что у ViceHook. Полезна как ссылка на статистику достоверности; deny-список — память на будущее
+  (все ~160 нативов нашего `game.h` corroborated и работают в игре).
+- **modpapi/scripthook-vi** — первоисточник NativeDB для ScriptHook VI: репо **404** (удалён/
+  переименован); его БД живёт только в производных каталогах (nanoeray, ViceHook, chiev-vi).
+
+Итог по Script Hook: все проекты сходятся на той же таблице NativeDB 6829 нативов билда 1.0.2.1;
+ничего сверх уже проверенного Kerosene/ViceHook/локального профиля ни один из них не даёт, нативов
+деформации кузова — ноль.
+
 ## Freshness: все каталоги — билд 1.0.2.1, ничего новее нет
 
 | Источник | Записей | Дата/свежесть |
@@ -72,6 +103,7 @@
 | Kerosene `research-db/natives.json` | 6829 | live API, билд 1.0.2.1 |
 | ViceHook `data/natives-1794606036.json` | 6829 | репо pushed 2026-12-30; PE билда 1794606036 |
 | ragetools/vi-natives (канон имён) | — (доки) | pushed 2026-12-08; JSON = CI-артефакт |
+| ScriptHook VI-проекты (nanoeray, Gloss, chiev-vi) | 6829 каждый | pushed ноя–дек 2026; наборы идентичны |
 
 Все источники сходятся на одном билде (`game_scarlett_master.exe` 1.0.2.1) и, по сути, на одной
 линии NativeDB (6829); расхождения только в именах и confidence-тегах. Каталога под более новый
@@ -80,9 +112,13 @@
 ## Вывод
 
 - Нативов на попанельную деформацию кузова **не существует ни в одном каталоге** (наш локальный,
-  Kerosene, ViceHook/NativeDB, канон ragetools); даже чтение вмятин не найдено никем
-  («None found that reads them»). Путь к «кузов деформируется» — только реверс образа (структура
-  панелей по следам ударов) и/или хук движка обработки ударов; в задачах помечено как ограничение.
+  Kerosene, ViceHook/NativeDB, канон ragetools, все проекты ScriptHook VI); даже чтение вмятин не
+  найдено никем («None found that reads them»). Путь к «кузов деформируется» — только реверс образа
+  (структура панелей по следам ударов) и/или хук движка обработки ударов; в задачах помечено как
+  ограничение.
+- Экосистема сошлась на одной таблице NativeDB: 6829 нативов билда 1.0.2.1 — все каталоги и все
+  ScriptHook VI-проекты дают тот же набор (nanoeray — побитово идентичен нашему профилю). Новых
+  хэшей/билдов не существует; первоисточник modpapi/scripthook-vi удалён с GitHub.
 - Сверка хэшей `game.h` прошла чисто (161/161); ложные тревоги редакции 1 сняты, единственный
   открытый вопрос — хэш сирены (под guard'ом).
 - Новая зацепка: `SET_VEHICLE_CAN_DEFORM_WHEELS` — попробовать на колёсах клипа (см. выше).
@@ -95,3 +131,6 @@
 - https://github.com/0x000NULL/vicehook — `data/natives-1794606036.json`, `data/native-names.json`.
 - https://github.com/ragetools/vi-natives — канон имён/хэшей (rage.tools/#/gta6/natives).
 - https://github.com/Ahmet-Dedeler/awesome-gta6-reverse-engineering — индекс инструментов RPF9/форматов.
+- https://github.com/Lechefdev/chiev-vi — тренер с полной NativeDB `nativedb/db/1794606036/`
+  (coverage.md, validation.md); https://github.com/nanoeray/ScriptHookVI — `sdk/natives.h`
+  (6829 обёрток, идентичны нашему профилю).
