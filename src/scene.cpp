@@ -45,6 +45,7 @@ struct Actor {
     bool doorSet[8] = {};
     uint32_t condSet = 0;               // vehicles: the condition bits written to this stand-in (task 7): windows | tyres << 8 | broken doors << 16 | siren << 24
     bool condHas = false;               // its condition was applied at least once
+    bool probed = false;                // build 99: the vehicle-damage natives probe ran over it once
     float dirtSet = -1.f;               // its dirt level as set (-1: not yet)
     uint32_t glass = 0; int glassTick = -1;  // windows still to break, and the ticks spent on them (-1: not started) (task 7, Vice Editor's breakGlass)
     double looseAt = -100;        // when the "aloose" hold of this body was last switched (hysteresis, build 97): a state key near its threshold would otherwise flap down/up every tick and each switch is a frame the engine gets at the matrix (the video of 30.12)
@@ -1258,6 +1259,75 @@ static void keepDoors(Actor& a, const Track& tr, float t) {
     }
 }
 
+// Build 99: guarded probes over the vehicle-damage natives ViceHook's name dictionary found for them
+// (data/native-names.json with its code evidence; docs/research/vicehook-038-natives-review.md). Once
+// over every vehicle on stage they read what answers — the whole damage, the per-part damage of the
+// indices 0..7, the deformation level (the average of the vehicle's dent records), the condition, the
+// wheels and the control inputs the game's own scripts drive by name hash — and log it, so the capture
+// of task 7 can be built on what is alive in this runtime. Only reads go to the game, plus one
+// store/restore of the condition (a no-op when nothing changed between the two) and its record taken
+// away again; nothing is applied to the vehicle. A fault stops the probes for the run.
+namespace {
+constexpr uint64_t kPDamage = 0xC26C7E69CF94CBB1ULL, kPPartHealth = 0x93C629215C54A852ULL, kPPartMaxDmg = 0x127FAA37E18754BCULL,
+    kPPartDmg = 0x3AF90116C7183177ULL, kPPartRatio = 0x5D3957FD8E8CFC2DULL, kPDeform = 0x67DBA2EBEC606795ULL,
+    kPCondition = 0x1721E2C44D50D142ULL, kPTyreMissing = 0xF6EEA69D3C3FC26AULL, kPWheelCount = 0x3FFEBA819F9FD60AULL,
+    kPWheelsBreak = 0xB2A7B40FB307E3DDULL, kPCtrlIn = 0x2FB102F52A8CC950ULL, kPStoreCond = 0x22F74E670A7452D6ULL,
+    kPRestoreCond = 0x14E5F2782BB15189ULL, kPRemoveStored = 0x18E5C2204FFA7A1FULL;
+constexpr uint32_t kInSteering = 0x74D5E091, kInThrottle = 0xEA0151DC, kInBrake = 0x0E83633C;  // the joaat of the words the game's scripts pass as the input's name
+int g_probeFaults = 0;
+}  // namespace
+
+static void probeVehicle(Actor& a) {
+    if (!g_cfg.probeNatives || a.probed || !a.here || !a.ptr || g_probeFaults > 8) return;
+    a.probed = true;
+    Ent h = handleOf(a.ptr);
+    if (!h) return;
+    char b[192];
+    __try {
+        float dmg = -1.f, cond = -1.f, deform = -1.f;
+        int wheels = -1;
+        bool canBreak = false, tyreMiss = false;
+        if (nativeHandler(kPDamage)) dmg = call<float>(kPDamage, h);
+        if (nativeHandler(kPCondition)) cond = call<float>(kPCondition, h, false);
+        if (nativeHandler(kPDeform)) deform = call<float>(kPDeform, h);
+        if (nativeHandler(kPWheelCount)) wheels = call<int>(kPWheelCount, h);
+        if (nativeHandler(kPWheelsBreak)) canBreak = call<bool>(kPWheelsBreak, h);
+        if (nativeHandler(kPTyreMissing)) tyreMiss = call<bool>(kPTyreMissing, h);
+        snprintf(b, sizeof b, "probe99: vehicle %d: damage %.3f condition %.3f deformation %.3f wheels %d canBreak %d tyreMissing %d", a.track, dmg, cond, deform, wheels, (int)canBreak, (int)tyreMiss);
+        logf(b);
+        int seen = 0;
+        if (nativeHandler(kPPartRatio))
+            for (int i = 0; i < 8; i++) {
+                float ratio = call<float>(kPPartRatio, h, i);
+                float d = nativeHandler(kPPartDmg) ? call<float>(kPPartDmg, h, i) : -1.f;
+                float hp = nativeHandler(kPPartHealth) ? call<float>(kPPartHealth, h, (uint32_t)i) : -1.f;
+                float mx = nativeHandler(kPPartMaxDmg) ? call<float>(kPPartMaxDmg, h, i) : -1.f;
+                if (ratio <= 0.f && d <= 0.f && hp <= 0.f && mx <= 0.f) continue;
+                seen++;
+                snprintf(b, sizeof b, "probe99:   part %d: ratio %.3f damage %.1f health %.3f max %.1f", i, ratio, d, hp, mx);
+                logf(b);
+            }
+        if (!seen) logf("probe99:   no part of 0..7 answered a damage above 0");
+        if (nativeHandler(kPCtrlIn)) {
+            alignas(16) uint64_t o1[8] = {}, o2[8] = {}, o3[8] = {};
+            bool s = call<bool>(kPCtrlIn, h, kInSteering, (void*)o1);
+            bool t = call<bool>(kPCtrlIn, h, kInThrottle, (void*)o2);
+            bool br = call<bool>(kPCtrlIn, h, kInBrake, (void*)o3);
+            logf("probe99:   control inputs: steering %d cell %016llX, throttle %d cell %016llX, brake %d cell %016llX", (int)s, (unsigned long long)o1[0], (int)t, (unsigned long long)o2[0], (int)br, (unsigned long long)o3[0]);
+        }
+        if (g_cfg.probeRoundtrip && nativeHandler(kPStoreCond)) {
+            uint32_t id = call<uint32_t>(kPStoreCond, h);
+            bool ok = false;
+            if (id && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)id, 0);
+            if (id && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)id);
+            logf("probe99:   condition roundtrip: stored %u, restored %d, the record taken away again", id, (int)ok);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_probeFaults++;
+        logf("probe99: vehicle %d: a probe faulted (0x%08X); the rest of the run asks nothing of them", a.track, GetExceptionCode());
+    }
+}
+
 // A vehicle's condition as recorded (task 7; Vice Editor's applyVehicleState/breakGlass): tyres burst and doors come off at once;
 // a window is smashed over some ticks — the game breaks glass by hitting it, so while one is pending the car is made solid (a
 // stand-in is held without collision, as held() leaves it) — and glass that still stands after three smashes is taken out. Seeking
@@ -1345,6 +1415,13 @@ static void keepCar(Actor& a, const Track& tr, float t, float far_) {
         uint32_t want = tr.lightsAt(t), now = car::lights(a.ptr);
         if (want != now) car::setLights(a.ptr, want, now);
     }
+    if (a.here && a.ptr) probeVehicle(a);  // build 99: the vehicle-damage natives read once over it
+}
+
+void reprobe() {  // the dev command "probe99": the probes run again over the vehicles on stage now
+    int n = 0;
+    for (auto& a : g_actors) if (a.probed) { a.probed = false; n++; }
+    logf("probe99: %d vehicle%s to be probed again on the coming ticks", n, n == 1 ? "" : "s");
 }
 
 static bool fadingIn();

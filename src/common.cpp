@@ -116,6 +116,8 @@ template <class F> static void fields(F f) {
     f("recording", "faces", g_cfg.recordFaces);
     f("playback", "faces", g_cfg.playFaces);
     f("faces", "step", g_cfg.faceStep);
+    f("diag", "probe_natives", g_cfg.probeNatives);
+    f("diag", "probe_roundtrip", g_cfg.probeRoundtrip);
     f("playback", "actor_lod", g_cfg.actorLod);
     f("playback", "garment_bind", g_cfg.garmentBind);
     f("playback", "frozen_world", g_cfg.frozenWorld);

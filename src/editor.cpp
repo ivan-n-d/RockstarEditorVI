@@ -318,6 +318,11 @@ static void command(const std::string& line) {
     else if (c == "vis") { int on = 0; i >> on; g_cfg.keepVisible = on != 0; logf("the people recorded and on stage stamped \"seen this frame\": %d", on != 0); }
     else if (c == "pcopies") { int on = 0; i >> on; g_cfg.poseCopies = on != 0; logf("the recording's pose in the engine's copies of the body's bones: %d", on != 0); }
     else if (c == "vlod") { float x; if (i >> x) g_cfg.vehicleLod = x; scene::relodVehicles(); }  // bare "vlod": the value it has, told again and put on the vehicles on stage now (a bare vlod used to set 0 — T3, 29.12)
+    else if (c == "probe99") {
+        int on;
+        if (i >> on) { g_cfg.probeNatives = on != 0; logf("the vehicle-damage natives probes %s (build 99's diagnostics over the natives ViceHook's dictionary found)", on ? "on" : "off"); }
+        scene::reprobe();
+    }
     else if (c == "fupdate") { int on = 0; i >> on; g_cfg.forceUpdate = on != 0; if (on) pose::rateStatus(); logf("the animation of the eight people on stage nearest the camera asked to be updated every tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it: %d (jrate says how often each is posed)", on != 0); }
     else if (c == "lodafter") { int on = 0; i >> on; g_cfg.lodAfter = on != 0; logf("the LOD made 0 where the engine hands it to the skeleton: %d", on != 0); }
     else if (c == "gtrace") { std::string a; float t = 3; i >> a >> t; lod::guardTrace(strtoull(a.c_str(), nullptr, 16), t); }
