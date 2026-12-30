@@ -342,6 +342,12 @@ static bool open(In& i, const std::filesystem::path& p) {
 // Build 80: the rule of the root. A key whose root (the origin's place with the root bone's place in it) is 0.3 m or more lower than in
 // both the keys next to it is a hole, whatever the root did before: where the origin jumped at that key the place is held where the body
 // was, where it did not the pose key is the intruder and is taken out (a ragdoll that held the animation's pose for one key).
+// Build 100: the place a frame ahead of the pose is now held up to the pose key the root comes up in, not only at the one key of the
+// jump. The clip of 30.12 (track 7, 45.68 s): the ragdoll is over, the origin is back at its standing height in one key (+0.83 m, the
+// turn vertical at once) while the pose is still the lying one; the pose came up two keys later -- its rate is about half of the place's
+// (53 ms against a 26 ms step), past the old rule's 1.5 steps -- and in between the body went up with its limbs still lying, "thrown
+// up for a moment" (the user, the frames f0120 to f0123 of the video of 30.12). Every place key up to that pose key is held where the
+// body was; from it on the place and the pose go up together, as recorded.
 static void repairRebase(Clip& c) {
     uint32_t held = 0, filled = 0, dropped = 0;
     std::vector<pose::Bone> s;
@@ -396,11 +402,16 @@ static void repairRebase(Clip& c) {
                 }
             } else {
                 size_t n = (size_t)(std::upper_bound(t.pose.times.begin(), t.pose.times.end(), k.t + 0.5f * step) - t.pose.times.begin());
-                if (root(p.t, r0) && root(k.t, r1) && n < t.pose.times.size() && t.pose.times[n] - k.t < 1.5f * step && root(t.pose.times[n], r2)
-                    && length(r1 - r0) < 0.15f && length(r2 - r1) >= 0.3f) {  // the place a frame ahead of the pose
-                    t.x[i].p = p.p;
-                    t.x[i].q = p.q;
-                    held++;
+                if (root(p.t, r0) && root(k.t, r1) && n < t.pose.times.size() && length(r1 - r0) < 0.15f) {  // the pose still the old one at the jump
+                    // where the pose comes up: the first key from its own on the root is 0.3 m or more above it, within a quarter of a second
+                    size_t m = n;
+                    while (m < t.pose.times.size() && t.pose.times[m] - k.t <= 0.25f && !(root(t.pose.times[m], r2) && length(r2 - r1) >= 0.3f)) m++;
+                    if (m < t.pose.times.size() && root(t.pose.times[m], r2) && length(r2 - r1) >= 0.3f)
+                        for (size_t j = i; j < t.x.size() && t.x[j].t < t.pose.times[m] - 1e-4f; j++) {  // held up to it, the body where it was
+                            t.x[j].p = p.p;
+                            t.x[j].q = p.q;
+                            held++;
+                        }
                 }
             }
             i++;

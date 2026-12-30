@@ -200,6 +200,38 @@ int main() {
             CHECK(l->tracks[0].pose.sample(7 / 30.f, o) && o[0].ps == pose::kValue && near_(o[0].p.z, 0.f));
         }
     }
+    {   // the end of a ragdoll where the origin is back at its standing height in one key while the pose is still the lying one (the clip of
+        // 30.12, track 7, 45.68 s): the pose at half the rate of the place comes up two keys later; every place key up to that pose key is
+        // held where the body lay, from it on the place and the pose go up together as recorded
+        Clip h;
+        h.id = h.name = "selftest rebase";
+        h.duration = 0.4f;
+        Track p;
+        p.player = true;
+        pose::Frame fr;
+        fr.layout.groups = {3};
+        fr.layout.bones = 3;
+        fr.bones.resize(3);
+        fr.bones[0].ps = pose::kValue;
+        fr.bones[0].qs = pose::kValue;
+        fr.bones[1].qs = pose::kValue;
+        for (int i = 0; i < 12; i++) {
+            p.x.push_back({i / 30.f, {5, 5, i >= 6 ? 5.8f : 5.f}, quatFromEuler({})});
+            fr.bones[1].q = i >= 8 ? normalize(Quat{0, 0.7071f, 0, 0.7071f}) : Quat{};  // the limbs come up with the pose: a body that stands is no longer one that lay
+            if (i % 2 == 0) {  // the pose every other place key: the one of the jump (6/30 s) is still the lying one, 8/30 s the standing
+                fr.bones[0].p = i >= 8 ? V3{0, 0, -0.8f} : V3{0, 0.03f, 0};
+                p.pose.add(i / 30.f, fr);
+            }
+        }
+        h.tracks.push_back(p);
+        CHECK(saveClip(h));
+        auto l = loadClip("selftest rebase");
+        CHECK(l && l->tracks.size() == 1 && l->tracks[0].x.size() == 12 && l->tracks[0].pose.times.size() == 6);
+        if (l && l->tracks.size() == 1) {  // held at 5 m through 6/30 and 7/30 s, up to the pose key of 8/30 s; from 8/30 s as recorded
+            CHECK(l->tracks[0].x[5].p.z == 5.f && l->tracks[0].x[6].p.z == 5.f && l->tracks[0].x[7].p.z == 5.f && l->tracks[0].x[8].p.z == 5.8f);
+            CHECK(l->tracks[0].x[9].p.z == 5.8f && l->tracks[0].x[4].p.z == 5.f && l->tracks[0].pose.times[4] == 8 / 30.f);
+        }
+    }
     {   // a flash of the root (the clip of 05:01, person 41): for three keys the root alone is turned and moved, the origin back up; then its place is back
         Clip h;
         h.id = h.name = "selftest flash";
