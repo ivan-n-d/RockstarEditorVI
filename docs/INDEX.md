@@ -21,6 +21,7 @@
 | **Сборка 111: анализ оригинала 1.1.x, фиксы T1/T2/T4, Photo Studio, Weapons, Objects** | `build-111.md` |
 | **Разбор Studio add-on'а оригинала для портирования (23 файла, RVA, нативы, связи)** | `research/studio-addon-analysis.md` |
 | **T1 research toolkit: jphys/jflags/jcontact + A/B — исследовать дёрганье с разных сторон, не jsync** | `research/t1-toolkit.md` |
+| **DominoGTA extended editor: поиск (Discord-распространение, исходники не публичны), что add-on раскрывает о хосте** | `research/dominogta-editor.md` |
 | **2а.** Захват и воспроизведение лиц | `task-2a-faces.md` |
 | **14.** ГГ на нулевой секунде в капоте | `task-14-player-first-frame.md` |
 | **15.** Люди на подъёмнике | `task-15-hoist.md` |
