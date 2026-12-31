@@ -253,10 +253,12 @@ const DamageKey* Track::damageAt(float t) const {
     size_t b = upper(damage, t);
     return &damage[b ? b - 1 : 0];
 }
-float Track::doorEnd(size_t k, int door_) const {  // the last sample in which it still moves (they are 0.08 s apart while it does)
-    float r = door[k].ratio[door_];
-    for (size_t j = k; j + 1 < door.size() && door[j + 1].t - door[j].t < 0.3f && std::abs(door[j + 1].ratio[door_] - r) > 0.01f; j++) r = door[j + 1].ratio[door_];
-    return r;
+float Track::doorEnd(size_t k, int door_) const {  // the current recorded sample, not the next one:
+    // the look-ahead of build 106 made keepDoors ask for the *next* sample's ratio at once, so the
+    // first target was already set before the door moved — then every following sample within 0.01 of
+    // that target was never re-asked and the door stalled. Asking for the current sample only walks it
+    // sample by sample; doorAsk re-asks on any change > 0.001.
+    return door[k].ratio[door_];
 }
 const HandKey* Track::handAt(float t) const {
     if (hand.empty()) return nullptr;
@@ -265,7 +267,9 @@ const HandKey* Track::handAt(float t) const {
 }
 DoorAsk doorAsk(float want, float asked, bool wasAsked) {
     bool shut = want < 0.02f, wasShut = asked < 0.02f;
-    if (wasAsked && shut == wasShut && std::abs(want - asked) <= 0.2f) return kDoorNothing;
+    // Re-ask on any change > 0.001 (samples every ~80 ms move by ~0.01–0.05 per sample, so a 0.01 gate
+    // would stall the door: every following sample within 0.01 of the first target was never re-asked).
+    if (wasAsked && shut == wasShut && std::abs(want - asked) <= 0.001f) return kDoorNothing;
     return shut ? (wasAsked ? kDoorShut : kDoorNothing) : kDoorMove;  // one shut from the start needs no word
 }
 bool saveClip(Clip& c) {

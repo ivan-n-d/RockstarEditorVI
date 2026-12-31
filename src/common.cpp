@@ -138,6 +138,10 @@ template <class F> static void fields(F f) {
     f("playback", "actor_invincible", g_cfg.actorInvincible);
     f("playback", "visible_hold", g_cfg.keepVisible);
     f("playback", "vehicle_lod", g_cfg.vehicleLod);
+    f("playback", "light_world", g_cfg.lightWorld);
+    f("playback", "light_streets", g_cfg.lightStreets);
+    f("playback", "light_vehicles", g_cfg.lightVehicles);
+    f("playback", "police_lights", g_cfg.policeLights);
     f("playback", "paused_speed", g_cfg.pausedSpeed);
     f("playback", "actor_freeze", g_cfg.actorFreeze);
     f("playback", "actor_collision", g_cfg.actorCollision);
@@ -205,6 +209,12 @@ void loadConfig() {
         g_cfg.noSpawn = true;
         g_cfg.actorClothFeed = true;
         g_cfg.migratedTo = 101;
+    }
+    if (g_cfg.migratedTo < 111) {  // build 111 (T2): doors recorded and played by default; a file of an earlier build pinned doors=0 (the experimental gate). Once, logged.
+        logf("config.ini migrated to build 111: doors %d -> 1 (recorded and opened on playback by default, T2), weapons %d -> 1 (what people hold is captured and played)", (int)g_cfg.doors, (int)g_cfg.weapons);
+        g_cfg.doors = true;
+        g_cfg.weapons = true;
+        g_cfg.migratedTo = 111;
     }
     g_cfg.poseRate = std::clamp(g_cfg.poseRate, 5.f, 120.f);
     g_cfg.maxPeds = std::clamp(g_cfg.maxPeds, 1, 60);
@@ -309,4 +319,6 @@ uint32_t joaat(const char* s) {
 }
 const char* const kPartWords[] = {"bumper", "bonnet", "hood", "boot", "trunk", "door", "fender", "quarter", "roof", "windshield",
                                   "window", "mirror", "headlight", "taillight", "wheel", "wing", "grille", "splash_guard", "exhaust",
-                                  "chassis", "engine", "body"};
+                                  "chassis", "engine", "body", "door_lf", "door_rf", "door_lb", "door_rb", "front_bumper", "rear_bumper",
+                                  "hood_vent", "engine_bonnet", "windscreen", "bodywork", "panel", "frame", "underbody", "sill",
+                                  "skirt", "flap", "lid", "door_front", "door_rear"};

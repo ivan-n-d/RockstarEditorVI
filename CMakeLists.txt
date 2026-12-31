@@ -6,7 +6,8 @@ set(I third_party/imgui)
 set(M third_party/minhook)
 add_library(RockstarEditor SHARED
   src/common.cpp src/game.cpp src/spawn.cpp src/car.cpp src/pose.cpp src/face.cpp src/clip.cpp src/recorder.cpp src/scene.cpp src/audio.cpp
-  src/render.cpp src/input.cpp src/exporter.cpp src/editor.cpp src/ui.cpp src/diag.cpp src/look.cpp src/fx.cpp src/ptx.cpp src/research.cpp src/lod.cpp src/wheels.cpp src/ground.cpp src/dust.cpp
+  src/render.cpp src/input.cpp src/exporter.cpp src/editor.cpp src/ui.cpp src/diag.cpp src/look.cpp src/fx.cpp src/ptx.cpp src/research.cpp src/lod.cpp src/wheels.cpp src/ground.cpp src/dust.cpp src/photostudio.cpp
+  src/objects.cpp src/objectpage.cpp src/setup.cpp src/catalogue.cpp
   ${I}/imgui.cpp ${I}/imgui_draw.cpp ${I}/imgui_tables.cpp ${I}/imgui_widgets.cpp ${I}/backends/imgui_impl_dx12.cpp
   ${M}/src/buffer.c ${M}/src/hook.c ${M}/src/trampoline.c ${M}/src/hde/hde64.c)
 target_include_directories(RockstarEditor PRIVATE src ${I} ${I}/backends ${M}/include)
@@ -33,3 +34,9 @@ target_link_libraries(clipdump PRIVATE psapi user32)
 enable_testing()
 add_test(NAME selftest COMMAND selftest)
 add_test(NAME exportsim COMMAND exportsim)  # runs the real FFmpeg: it must be found as the mod finds it (PATH, C:\Program Files\FFmpeg, or beside the exe)
+add_executable(objsetup EXCLUDE_FROM_ALL tests/objsetup.cpp src/setup.cpp src/catalogue.cpp src/common.cpp)
+target_include_directories(objsetup PRIVATE src)
+target_compile_definitions(objsetup PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_compile_options(objsetup PRIVATE /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/EHa>)
+target_link_libraries(objsetup PRIVATE psapi user32)
+add_test(NAME objsetup COMMAND objsetup)  # the Objects/Studio serializer, model hashes, catalogue sums, matchSetups, pose math (build 111)

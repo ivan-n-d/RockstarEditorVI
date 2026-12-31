@@ -16,6 +16,8 @@
 | `build.bat` | Release-сборка мода и офлайн-тестов (vcvars64 + cmake; цели RockstarEditor, selftest, exportsim, clipdump) |
 | `test.bat` | Офлайн-тесты: ctest Release с выводом ошибок |
 | `exe_tool.py`, `names.py` | Разбор образа игры: нативы и RVA; хэши моделей, имён и эффектов |
+| `natives.py` | Запрос к базе нативов ViceHook (корень хаба `ViceHook/data`): `name <подстрока>`, `hash 0x…`, `cluster <слово>` (с evidence), `rva 0x…`. Сверка сигнатур/хэшей мода с базой (build 111, T4: id части = joaat имени) |
+| `tests/objsetup.cpp` (цель CMake `objsetup`, ctest) | Офлайн-тест Objects/Studio: сериализатор `.studio`, modelHash-векторы, каталог 4773/19, matchSetups, pose-математика, 20k fuzz (build 111) |
 | `flicker.py`, `gameconsole.py`, `gamekey.py` | Вспомогательные игровые/диагностические скрипты (мерцание, консоль, клавиши) |
 
 В репозитории также `tests/clipdump.cpp` (цель CMake `clipdump`): дамп трека клипа **после** загрузочных

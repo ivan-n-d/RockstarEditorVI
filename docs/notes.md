@@ -44,6 +44,31 @@ Read in the executable, in the core of `IS_VEHICLE_DOOR_FULLY_OPEN` (handler `0x
   thing to call every frame. On playback the mod asks for a door when its place moves by a fifth, or it opens or shuts.
 - `SET_VEHICLE_DOOR_OPEN(veh, door, p1, p2)` (core `0x4A9DB30`) is the same setter with ratio 1.0 and `p1` as its mode.
 
+## A vehicle's parts and damage (the natives DB, build 111)
+
+Verified against the hub-root ViceHook repo (`ViceHook/data/native-names.json` + `natives-1794606036.json`;
+query tool `tools/natives.py name|hash|cluster|rva`):
+
+- **A part's id IS the joaat of its name.** `VI_GET_VEHICLE_PART_ID_FROM_NAME` (`0x282FA1C2890CEA5F`, takes
+  `eia`) "writes its part id, which is the same hash"; false leaves the output alone. So a car answers only
+  for the part names it actually has (model-specific) — `kPartWords` missing a car's names reads "none".
+- `VI_GET_VEHICLE_PARTS_OF_TYPE` (`0x6E0B2C1768B0DA7B`, `eha`) fills a list with the **name hashes** of the
+  parts of one type; scripts pass each entry on as the part id. Our `partIdsOf` reads them right.
+- `VI_SET_VEHICLE_PART_DAMAGE` (`0x7D6D6C67FD875D32`, takes `eifbbei`): vehicle, part id, amount, byMax
+  (amount is a share of the part's max), addSet (add vs set), the entity that did it, a number. "Passes the
+  part and the amount to the **damage component**" — a direct write. Scripts pass a share 0..1 with byMax on
+  and addSet off, or 0 to take the damage away. `SET_VEHICLE_ENGINE_HEALTH`/`SET_VEHICLE_BODY_HEALTH` use the
+  same inner function. `VI_SET_VEHICLE_PARTS_OF_TYPE_DAMAGE` (`0xAE3C5DD8D5A27CA5`, `ehfbbei`) does it for
+  every part of a type (scripts make a wreck with 1.0 over several types).
+- `VI_GET_VEHICLE_PART_DAMAGE` (`0x3AF90116C7183177`, `ei`) reads the number SET writes (points, 1..1000);
+  `VI_GET_VEHICLE_PART_DAMAGE_RATIO` (`0x5D3957FD8E8CFC2D`, `ei`) divides by the max, 0..1.
+  `VI_SET_VEHICLE_PART_FIXED` (`0x39BF898F1305D8F6`, `ei`) takes a part's whole damage off.
+- `VI_GET_VEHICLE_DEFORMATION_LEVEL` (`0x67DBA2EBEC606795`, `e`) is the average of the dent records, 0..1,
+  read-only (no setter named). Whether replaying part damage recreates the visible dents is the in-game question.
+- All are `inferred-descriptive` (ViceHook has not run them in game): the signatures are read off the handlers
+  and the script calls, so the two-phase `probehurt` (as-is vs solid, reading ratio+deform after a delay) is
+  what tells whether the write takes on a stand-in held out of the physics scene.
+
 ## Entities and scripts
 
 - The game stops a script's spawns at what it owns as mission entities: 98 vehicles, 120 peds (ViceHook's findings on this

@@ -6,6 +6,8 @@
 #include "face.h"
 #include "wheels.h"
 #include "dust.h"
+#include "photostudio.h"
+#include "objects.h"
 #include "MinHook.h"
 #include <fstream>
 #include <unordered_map>
@@ -43,8 +45,11 @@ struct Actor {
     bool given = false;                 // and no longer does
     float doorCmd[8] = {};              // what was last asked of each of its doors
     bool doorSet[8] = {};
+    int doorLag[8] = {};                 // consecutive ticks a door lagged its target (build 110)
     uint32_t condSet = 0;               // vehicles: the condition bits written to this stand-in (task 7): windows | tyres << 8 | broken doors << 16 | siren << 24
     bool condHas = false;               // its condition was applied at least once
+    uint32_t partsSig = 0;              // build 111 (T4): a signature of the part damages last applied, so they are put on only when they change (the SET is an event; asking it every tick fights the placement)
+    bool partsSolid = false;            // build 111 (T4): the car was made solid to let the part-damage event dispatch (an inert body has no listener); to be let go again
     bool probed = false;                // build 99: the vehicle-damage natives probe ran over it once
     float dirtSet = -1.f;               // its dirt level as set (-1: not yet)
     float bodySet = -1.f, engineSet = -1.f;  // build 104: its body and engine health as set (-1: not yet) — the recording's own numbers, put back as numbers
@@ -182,7 +187,7 @@ static void setFrozen(Ent h, bool on) {
 static void held(Ent h) {
     if (g_me && h == handleOf(g_me)) return;  // the player is never re-held here: hold() keeps him frozen and out of the physics flags himself, and the complete-collision native must not touch him (build 76: after the editor he fell through the ground, and the weak restore did not give it back)
     setFrozen(h, g_cfg.actorFreeze);
-    call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+    call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, true);
     // Vice Editor's makeActor (replay.cpp:593): beside the weak off, the complete native — (e, FALSE, TRUE) takes the body out of
     // the engine's physics scene for good, so there is no capsule to ground it and no upright stance to hold it with; (e, TRUE,
     // TRUE) puts it back (their physicsBack). Set once at the hold, never flipped back and forth (their vehicleclip.cpp:181:
@@ -482,6 +487,126 @@ static void catchSummary(float t) {
          (double)t, bodies, bad, looks, g_catchTrack, (double)g_catchOff, g_catchBone, (double)g_catchDp, (double)g_catchDq, pb, (double)pdp, (double)pdq, g_catchDumps.load());
     catchReset();
 }
+// ---- T1 research tools (build 111): different views of the engine's fight, not jsync again -------------------------
+// jsync answers only "where is the entity vs the recording". These answer the other questions the ~100 jsync runs
+// could not: what velocity the engine imparts, whether it reverts the flags we set, and what happens on player contact.
+// readVelocity: the engine's own velocity vector of an entity (physics component 0x50BB780 by the id at +0x9C, then
+// 0x4E40A00 writes 16 bytes to its second argument — verified by disassembly: vmovaps [rdx], xmm0 of body+0x80).
+static bool readVelocity(uintptr_t ent, V3& out) {
+    __try {
+        if (!game::siteOk(S_PHYSICS_COMPONENT) || !game::siteOk(S_PHYSICS_GET_VELOCITY)) return false;
+        uintptr_t comp = fn<uintptr_t (*)(uint32_t)>(S_PHYSICS_COMPONENT.rva)(rd<uint32_t>(ent + 0x9C));
+        if (!comp) return false;
+        alignas(16) V3 v{};
+        fn<void (*)(uintptr_t, V3*)>(S_PHYSICS_GET_VELOCITY.rva)(comp, &v);
+        out = v;
+        return finite3(v);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// jphys: one body, every tick — the full physics state against the recording. The flagship T1 instrument.
+static std::atomic<double> g_physUntil{0};
+static uintptr_t g_physBody = 0;
+static int g_physLastRag = -1, g_physLastFrozen = -1, g_physLastDead = -1;
+static V3 g_physLastVel{};
+void physArm(double seconds, int track) {
+    float best = 1e9f;
+    V3 cam = cameraPos();
+    Actor* chosen = nullptr;
+    int want = track >= 0 ? displayToIndex(track) : -1;
+    for (auto& a : g_actors) {
+        if (!a.ptr || a.pool != Pool::Ped) continue;
+        const Track& tr = g_clip->tracks[a.track];
+        if (want < 0 ? (tr.player || a.seated || a.pose < 0 || !pose::replaying(a.pose)) : a.track != want) continue;
+        V3 at; Quat q; transformOf(a.ptr, at, q);
+        float d = length(at - cam);
+        if (d < best) { best = d; chosen = &a; }
+    }
+    if (!chosen) { logf("jphys: no such body on stage%s", track >= 0 ? " (that Person number)" : ""); return; }
+    g_physBody = chosen->ptr;
+    g_physUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    g_physLastRag = g_physLastFrozen = g_physLastDead = -1;
+    g_physLastVel = {};
+    logf("jphys: person %d for %.0f s — each tick: the entity vs the recording (place, up), the engine's velocity vector, frozen/ragdoll/dead read back, the recording's state, the root bone. Transitions and velocity spikes said apart.", chosen->track, seconds);
+}
+static void physLook(Actor& a, const Track& tr, float t, const V3& p, const Quat& q) {
+    if (a.ptr != g_physBody || nowSec() > g_physUntil.load(std::memory_order_relaxed)) return;
+    Ent h = handleOf(a.ptr);
+    if (!h) return;
+    V3 is, vel{}; Quat iq;
+    transformOf(a.ptr, is, iq);
+    bool hasVel = readVelocity(a.ptr, vel);
+    float speed = call<float>(N::GET_ENTITY_SPEED, h);
+    int frozen = call<bool>(N::IS_FROZEN, h) ? 1 : 0;
+    int rag = call<bool>(N::IS_PED_RAGDOLL, h) ? 1 : 0;
+    int dead = call<bool>(N::IS_PED_DEAD_OR_DYING, h) ? 1 : 0;
+    V3 upWas = rotate(q, V3{0, 0, 1}), upIs = rotate(iq, V3{0, 0, 1});
+    const StateKey* st = tr.stateAt(t);
+    V3 gap = is - p;
+    logf("jphys: %.3f clip %.3f sample %u: gap %+.3f %+.3f %+.3f (%.3f m); up rec %+.2f %+.2f %+.2f body %+.2f %+.2f %+.2f; vel %+.2f %+.2f %+.2f (speed %.2f%s); frozen %d rag %d dead %d; rec state %d seat %d",
+         nowSec(), (double)t, pose::sampleOf(a.pose), (double)gap.x, (double)gap.y, (double)gap.z, (double)length(gap),
+         (double)upWas.x, (double)upWas.y, (double)upWas.z, (double)upIs.x, (double)upIs.y, (double)upIs.z,
+         (double)vel.x, (double)vel.y, (double)vel.z, (double)speed, hasVel ? "" : ", vec n/a", frozen, rag, dead, st ? (int)st->state : -1, st ? (int)st->seat : -3);
+    if (rag != g_physLastRag && g_physLastRag >= 0) logf("jphys:   RAGDOLL %d -> %d at clip %.3f (the engine's own transition)", g_physLastRag, rag, (double)t);
+    if (frozen != g_physLastFrozen && g_physLastFrozen >= 0) logf("jphys:   FROZEN %d -> %d at clip %.3f (we did not ask for it)", g_physLastFrozen, frozen, (double)t);
+    if (dead != g_physLastDead && g_physLastDead >= 0) logf("jphys:   DEAD %d -> %d at clip %.3f", g_physLastDead, dead, (double)t);
+    if (hasVel && length(vel - g_physLastVel) > 0.5f) logf("jphys:   VELOCITY SPIKE %+.2f %+.2f %+.2f -> %+.2f %+.2f %+.2f at clip %.3f (the engine pushed it)", (double)g_physLastVel.x, (double)g_physLastVel.y, (double)g_physLastVel.z, (double)vel.x, (double)vel.y, (double)vel.z, (double)t);
+    g_physLastRag = rag; g_physLastFrozen = frozen; g_physLastDead = dead;
+    if (hasVel) g_physLastVel = vel;
+}
+// jflags: every stand-in, every tick — read the state back and say only when it CHANGES (which bodies the engine
+// transitions / freezes / kills despite what we set). Tests the build-107 hypothesis "the engine returns the flags".
+static std::atomic<double> g_flagsUntil{0};
+struct FlagState { int frozen = -1, rag = -1, dead = -1; };
+static std::map<uintptr_t, FlagState> g_flags;
+void flagsArm(double seconds) {
+    g_flagsUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    g_flags.clear();
+    logf("jflags: every stand-in for %.0f s — said only when frozen/ragdoll/dead changes (the engine reverting or transitioning despite our flags).", seconds);
+}
+static void flagsLook(Actor& a, float t) {
+    if (nowSec() > g_flagsUntil.load(std::memory_order_relaxed) || a.pool != Pool::Ped || !a.ptr || a.ptr == g_me) return;
+    Ent h = handleIfAny(a.ptr);
+    if (!h) return;
+    int frozen = call<bool>(N::IS_FROZEN, h) ? 1 : 0;
+    int rag = call<bool>(N::IS_PED_RAGDOLL, h) ? 1 : 0;
+    int dead = call<bool>(N::IS_PED_DEAD_OR_DYING, h) ? 1 : 0;
+    auto& s = g_flags[a.ptr];
+    if (s.frozen < 0) { s = {frozen, rag, dead}; return; }
+    if (frozen != s.frozen || rag != s.rag || dead != s.dead) {
+        logf("jflags: person %d at clip %.3f: frozen %d->%d, ragdoll %d->%d, dead %d->%d%s", a.track, (double)t, s.frozen, frozen, s.rag, rag, s.dead, dead,
+             (rag != s.rag && !g_cfg.actorRagdoll) ? "  (ragdoll although we forbid it)" : "");
+        s = {frozen, rag, dead};
+    }
+}
+// jcontact: the player and the stand-ins near them — distance, the player's speed, whether the game finds a contact,
+// and the stand-in's velocity. Said when a contact begins and each tick while it lasts (the second T1 symptom).
+static std::atomic<double> g_contactUntil{0};
+static std::map<uintptr_t, bool> g_contactWas;
+void contactArm(double seconds) {
+    g_contactUntil.store(nowSec() + seconds, std::memory_order_relaxed);
+    g_contactWas.clear();
+    logf("jcontact: the player and stand-ins within 4 m for %.0f s — distance, player speed, HAS_ENTITY_COLLIDED_WITH_ANYTHING, the stand-in's velocity; a contact beginning is said apart.", seconds);
+}
+static void contactLook(float t) {
+    if (nowSec() > g_contactUntil.load(std::memory_order_relaxed) || !g_me) return;
+    V3 me; Quat mq; transformOf(g_me, me, mq);
+    Ent mh = handleIfAny(g_me);
+    float pspeed = mh ? call<float>(N::GET_ENTITY_SPEED, mh) : 0.f;
+    for (auto& a : g_actors) {
+        if (a.pool != Pool::Ped || !a.ptr || a.ptr == g_me) continue;
+        V3 at; Quat aq; transformOf(a.ptr, at, aq);
+        float d = length(at - me);
+        if (d > 4.f) { g_contactWas[a.ptr] = false; continue; }
+        Ent h = handleIfAny(a.ptr);
+        bool hit = h && nativeHandler(N::HAS_ENTITY_COLLIDED_WITH_ANYTHING) && call<bool>(N::HAS_ENTITY_COLLIDED_WITH_ANYTHING, h);
+        V3 vel{}; readVelocity(a.ptr, vel);
+        bool was = g_contactWas[a.ptr];
+        if (hit && !was) logf("jcontact: CONTACT begins person %d at clip %.3f: %.2f m from the player (player speed %.2f), stand-in vel %+.2f %+.2f %+.2f", a.track, (double)t, (double)d, (double)pspeed, (double)vel.x, (double)vel.y, (double)vel.z);
+        else if (hit) logf("jcontact: person %d clip %.3f: %.2f m, player speed %.2f, stand-in vel %+.2f %+.2f %+.2f", a.track, (double)t, (double)d, (double)pspeed, (double)vel.x, (double)vel.y, (double)vel.z);
+        else if (was) logf("jcontact: contact ends person %d at clip %.3f", a.track, (double)t);
+        g_contactWas[a.ptr] = hit;
+    }
+}
 void holdOption(int what, int on) {
     if (what == 0) g_cfg.actorRagdoll = on != 0;
     else if (what == 1) g_cfg.actorTasks = on != 0;
@@ -511,12 +636,13 @@ static void hold(Actor& a) {  // the game's own hands off
             call(N::BLOCK_EVENTS, h, true);
         }
         call(N::CAN_RAGDOLL, h, g_cfg.actorRagdoll);
+        if (nativeHandler(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, false);  // build 110: block player-limb ragdoll impulses
         if (g_cfg.actorNoIdle) noIdleOf(h);  // no animation of its own: a puppet of Redemption Editor has none
     }
     call(N::SET_ENTITY_INVINCIBLE, h, g_cfg.actorInvincible);
     if (a.ptr == g_me) {  // the player stays frozen as he always was: the editor holds him in place; actor_freeze 0 is for the stand-ins (Vice Editor's and Redemption Editor's model), his landing is leave()'s business
         setFrozen(h, true);
-        call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+        call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, true);
     } else {
         held(h);  // unfrozen by default since build 97 (actor_freeze 0): an active body the recording places every tick; the old frozen hold on 1
         if (!g_cfg.actorFreeze && nativeHandler(N::SET_ENTITY_HAS_GRAVITY))
@@ -538,7 +664,7 @@ static void loose(Ent h, bool ped) {
     // Unfrozen, then collision on with both flags off, then unfrozen once more: in this order and with these it freed the player in
     // game (2026-12-22, the third step of the landing), while collision on with the second flag and then one "unfrozen" left him frozen.
     call(N::FREEZE_ENTITY, h, false);
-    call(N::SET_ENTITY_COLLISION, h, true, false, false);
+    call(N::SET_ENTITY_COLLISION, h, true, false, true);
     call(N::FREEZE_ENTITY, h, false);
     call(N::SET_ENTITY_INVINCIBLE, h, false);
     if (ped) { call(N::BLOCK_EVENTS, h, false); call(N::CAN_RAGDOLL, h, true); if (nativeHandler(N::SET_ENTITY_HAS_GRAVITY)) call(N::SET_ENTITY_HAS_GRAVITY, h, true); }  // gravity back on for one the recording had down (actorLoose): left off, it would not come down in the world again
@@ -926,7 +1052,7 @@ void enter() {
         if (car && car::read(car, g_mine.look)) g_mine.model = modelOf(car);
         call(N::SET_ENTITY_INVINCIBLE, h, true);
         setFrozen(h, true);  // the player stays frozen while the editor is open (actor_freeze 0 is for the stand-ins); his landing is afterTick()'s business
-        call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, false);
+        call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, true);
     }
     g_h = call<int>(N::CLOCK_H); g_m = call<int>(N::CLOCK_M); g_s = call<int>(N::CLOCK_S);
     readWeather(g_w1, g_w2, g_wp);
@@ -943,10 +1069,10 @@ void leave() {
         uint32_t s;
         if (!slotOf(h.pool, h.p, &s) || s != h.slot || h.p == g_me) continue;
         call(N::FREEZE_ENTITY, h.h, false);
-        if (h.seen) {
-            call(N::SET_ENTITY_ALPHA, h.h, 255.f, false);  // build 98: the alpha 0 of the hiding comes off with the visibility
-            call(N::SET_ENTITY_VISIBLE, h.h, true);
-        }
+        // build 106: hideOthers() sets alpha 0 unconditionally, but leave() restored it only when seen.
+        // A vehicle hidden while already invisible (e.g. the player's last car) stayed alpha 0 — invisible, still drivable.
+        call(N::SET_ENTITY_ALPHA, h.h, 255.f, false);
+        if (h.seen) call(N::SET_ENTITY_VISIBLE, h.h, true);
     }
     g_hidden.clear();
     if (g_cam) {
@@ -971,6 +1097,8 @@ void leave() {
     }
     hideHud = false;
     g_open = false;
+    photostudio::clear();  // build 111: the world's lights and the police lights go back to the game's own
+    objects::clear();      // build 111
     logf("editor closed");
 }
 
@@ -1013,7 +1141,7 @@ static void unstickTick() {
             break;
         case 1: call(N::CLEAR_TASKS_NOW, h, false, false); what = "tasks cleared"; break;
         case 2:
-            call(N::SET_ENTITY_COLLISION, h, true, false, false);
+            call(N::SET_ENTITY_COLLISION, h, true, false, true);
             unfreezeAll(h);
             what = "unfrozen again (as many times as it takes), collision on with other flags";
             break;
@@ -1151,6 +1279,8 @@ void idle() {
     if (!g_open) return;
     hideHud = true;
     still(0.001f);
+    photostudio::clear();  // build 111: no clip shown — the world's lights and the police lights go back to the game's own
+    objects::clear();      // build 111: the placed objects go too
 }
 
 // the thread the camera and the actors belonged to has ended: everything again in the new one's name
@@ -1263,23 +1393,54 @@ static void keepHands(Actor& a, const Track& tr, float t) {
     else if (a.spawned) { a.giveKey = key; a.giveId = beginGive(h, key); }
 }
 
-// A vehicle's doors as recorded. The game is asked only when a door starts to open or shut, or its place moves by a
-// fifth: asked once for where it is going, and it moves the door there as it always does, at its own pace.
+// A vehicle's doors as recorded (build 111, T2 — Vice Editor's applyVehicleState, the proven recipe).
+// The game holds an angle it is given for a moment only, then shuts the door: so SET_VEHICLE_DOOR_CONTROL
+// is asked EVERY FRAME for a door that should be open, not only when its target changes (the change-gate
+// of builds 106–110 let the game shut the door between samples — the regression "doors do not open").
+// Between two readings the door swings: the change took place within the last quarter second before the
+// next reading, so the target is interpolated there. Where the door still lags half its target after five
+// frames, the game's own "open wide" (or shut) is used instead, as Vice Editor does.
 static void keepDoors(Actor& a, const Track& tr, float t) {
     const DoorKey* k = tr.doorsAt(t);
     if (!k || !a.here) return;
     Ent h = handleOf(a.ptr);
     if (!h) return;
     size_t at = k - tr.door.data();
-    for (int i = 0; i < k->n; i++) {
-        if (a.condSet & (1u << (16 + i))) continue;  // a door the recording has torn off: its angle is not asked for again
-        float want = tr.doorEnd(at, i);
-        DoorAsk ask = doorAsk(want, a.doorCmd[i], a.doorSet[i]);
-        if (ask == kDoorShut) call(N::SET_VEHICLE_DOOR_SHUT, h, i, false);
-        else if (ask == kDoorMove) call(N::SET_VEHICLE_DOOR_CONTROL, h, i, 1, want);
-        else if (a.doorSet[i]) continue;  // nothing new: a door shut from the start is only noted
-        a.doorCmd[i] = want;
-        a.doorSet[i] = true;
+    const DoorKey* next = at + 1 < tr.door.size() ? &tr.door[at + 1] : nullptr;
+    // the swing factor: the door moves within the last 0.25 s before the next reading (Vice Editor)
+    float swing = 0.f;
+    if (next) {
+        float from = std::max(k->t, next->t - 0.25f);
+        if (t > from && next->t > from) swing = std::min(1.f, (t - from) / (next->t - from));
+    }
+    for (int i = 0; i < 8; i++) {
+        if (a.condSet & (1u << (16 + i))) continue;  // a door the recording has torn off: not asked for again
+        float now = k->ratio[i], then = next ? next->ratio[i] : now;
+        float want = now + (then - now) * swing;
+        if (!(want >= 0.f)) want = 0.f;
+        if (want > 1.f) want = 1.f;
+        bool shut = want < 0.02f;
+        if (shut) {
+            if (!a.doorSet[i] || a.doorCmd[i] >= 0.02f) call(N::SET_VEHICLE_DOOR_SHUT, h, i, false);
+            a.doorCmd[i] = want; a.doorSet[i] = true; a.doorLag[i] = 0;
+            continue;
+        }
+        // open: ask every frame. Read the actual angle back; a door that stays under half its target for
+        // five frames is opened the game's own way (it bypasses the latch gate that aborts the control).
+        if (a.doorSet[i] && a.doorCmd[i] >= 0.16f && a.doorLag[i] < 5 && nativeHandler(N::GET_VEHICLE_DOOR_ANGLE_RATIO)) {
+            float is = call<float>(N::GET_VEHICLE_DOOR_ANGLE_RATIO, h, i);
+            a.doorLag[i] = (is < a.doorCmd[i] * 0.5f) ? a.doorLag[i] + 1 : 0;
+            if (a.doorLag[i] == 5 && g_cfg.diagnostics)
+                logf("vehicle %d: door %d stays at %.2f when set to %.2f; opened the game's way", a.track, i, is, a.doorCmd[i]);
+        }
+        if (a.doorLag[i] >= 5) {
+            if (want >= 0.35f) call(N::SET_VEHICLE_DOOR_OPEN, h, i, false, true);
+            else call(N::SET_VEHICLE_DOOR_SHUT, h, i, false);
+        } else {
+            if (!a.doorSet[i] && g_cfg.diagnostics) logf("vehicle %d: door %d asked to move to %.3f", a.track, i, want);
+            call(N::SET_VEHICLE_DOOR_CONTROL, h, i, 0, want);  // speed 0: the unlatch step is not skipped
+        }
+        a.doorCmd[i] = want; a.doorSet[i] = true;
     }
 }
 
@@ -1295,7 +1456,7 @@ namespace {
 constexpr uint64_t kPDamage = 0xC26C7E69CF94CBB1ULL, kPCondition = 0x1721E2C44D50D142ULL, kPDeform = 0x67DBA2EBEC606795ULL,
     kPWheelCount = 0x3FFEBA819F9FD60AULL, kPWheelsBreak = 0xB2A7B40FB307E3DDULL, kPCtrlIn = 0x2FB102F52A8CC950ULL,
     kPStoreCond = 0x22F74E670A7452D6ULL, kPRestoreCond = 0x14E5F2782BB15189ULL, kPRemoveStored = 0x18E5C2204FFA7A1FULL,
-    kPPartMaxDmg = 0x127FAA37E18754BCULL, kPTyreMissing = 0xF6EEA69D3C3FC26AULL;  // build 104: the part reads go through N::VI_GET_VEHICLE_PART_RATIO and the id discovery of common.h's words; the max-damage line stayed for the raw read
+    kPPartMaxDmg = 0x127FAA37E18754BCULL, kPTyreMissing = 0xF6EEA69D3C3FC26AULL, kPPartDmg = 0x3AF90116C7183177ULL;  // build 104: the part reads go through N::VI_GET_VEHICLE_PART_DAMAGE_RATIO and the id discovery of common.h's words; the max-damage line stayed for the raw read
 constexpr uint32_t kInSteering = 0x74D5E091, kInThrottle = 0xEA0151DC, kInBrake = 0x0E83633C;  // the joaat of the words the game's scripts pass as the input's name
 int g_probeFaults = 0;
 }  // namespace
@@ -1338,7 +1499,7 @@ static void probeEnt(Ent h, const char* what, int id, uint64_t model) {
                     for (int q = 0; q < 4 && q < 16; q++) {
                         uint32_t id = p[q];
                         if (!id) continue;
-                        float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)id) : -1.f;
+                        float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO, h, (int)id) : -1.f;
                         float mx = nativeHandler(kPPartMaxDmg) ? call<float>(kPPartMaxDmg, h, (int)id) : -1.f;
                         if (ratio > 0.f) seen++;
                         snprintf(b, sizeof b, "probe99:   part %08X (%s): ratio %.3f max %.1f", id, kPartWords[wIdx], ratio, mx);
@@ -1349,7 +1510,7 @@ static void probeEnt(Ent h, const char* what, int id, uint64_t model) {
             if (nativeHandler(N::VI_GET_VEHICLE_PART_ID_FROM_NAME)) {
                 uint64_t one = 0;
                 if (call<bool>(N::VI_GET_VEHICLE_PART_ID_FROM_NAME, h, (int)j, (void*)&one) && (uint32_t)one) {
-                    float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)(uint32_t)one) : -1.f;
+                    float ratio = nativeHandler(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO, h, (int)(uint32_t)one) : -1.f;
                     if (ratio > 0.f) seen++;
                     snprintf(b, sizeof b, "probe99:   name %s -> part %08X: ratio %.3f", kPartWords[wIdx], (unsigned)(uint32_t)one, ratio);
                     logf(b);
@@ -1437,17 +1598,36 @@ static void keepDamage(Actor& a, const Track& tr, float t) {
         a.engineSet = k->engine;
     }
     if (g_cfg.playParts && k->nParts && nativeHandler(N::VI_SET_VEHICLE_PART_DAMAGE)) {
-        static int saidParts = 0;
+        // build 111 (T4): apply only when the parts change (a signature of them). The SET is an event
+        // (ViceHook's dictionary): on a stand-in held out of the physics scene its dispatch has no listener
+        // (build 110's finding — "probehurt" on the inert car never moved the ratio), so the car is made
+        // solid for the write, as breakGlass does for a window, then let go again. Asking it every tick
+        // fought the placement and never showed. Whether the solid write takes is what "probehurt" tells.
+        uint32_t sig = 2166136261u;
         for (uint32_t q = 0; q < k->nParts; q++) {
-            float r = k->parts[q].ratio < 0.f ? 0.f : (k->parts[q].ratio > 1.f ? 1.f : k->parts[q].ratio);
-            call(N::VI_SET_VEHICLE_PART_DAMAGE, h, (int)k->parts[q].id, r, true, false, h, 0);  // byMax, set; the last two as the vehicle itself and nothing — until the game has said otherwise
+            sig ^= k->parts[q].id; sig *= 16777619u;
+            float r = std::clamp(k->parts[q].ratio, 0.f, 1.f); uint32_t rb; memcpy(&rb, &r, 4);
+            sig ^= rb; sig *= 16777619u;
         }
-        if (g_cfg.diagnostics && saidParts++ < 8) logf("vehicle %d: its recorded part damages put on at %.2f s (%u parts, byMax set)", a.track, t, k->nParts);
+        if (sig != a.partsSig) {
+            a.partsSig = sig;
+            bool complete = nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION) != nullptr;
+            if (complete) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, true, true);  // solid: the event has a body to act on
+            call(N::SET_ENTITY_COLLISION, h, true, false, true);
+            static int saidParts = 0;
+            for (uint32_t q = 0; q < k->nParts; q++) {
+                float r = std::clamp(k->parts[q].ratio, 0.f, 1.f);
+                call(N::VI_SET_VEHICLE_PART_DAMAGE, h, (int)k->parts[q].id, r, true, false, h, 0);  // byMax, set; the last two as the vehicle itself and nothing
+            }
+            if (complete) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, false, true);  // out of the physics scene again
+            call(N::SET_ENTITY_COLLISION, h, g_cfg.actorCollision, false, true);
+            if (g_cfg.diagnostics && saidParts++ < 8) logf("vehicle %d: its recorded part damages put on at %.2f s (%u parts, byMax set, solid for the write)", a.track, t, k->nParts);
+        }
     }
     a.condHas = true;
     a.condSet = k->bits;
     if (!a.glass && a.glassTick < 0) return;
-    auto solid = [&](bool on) { if (nativeHandler(N::SET_ENTITY_COLLISION)) call(N::SET_ENTITY_COLLISION, h, on ? true : g_cfg.actorCollision, false, false); };
+    auto solid = [&](bool on) { if (nativeHandler(N::SET_ENTITY_COLLISION)) call(N::SET_ENTITY_COLLISION, h, on ? true : g_cfg.actorCollision, false, true); };
     if (!a.glass) { solid(false); a.glassTick = -1; return; }
     if (a.glassTick < 0) { solid(true); a.glassTick = 0; return; }
     int tick = a.glassTick++;
@@ -1511,28 +1691,41 @@ static void hurtOne(uintptr_t v, int w) {
     Ent h = handleIfAny(v);
     if (!h) return;
     __try {
-        float d0 = -1, c0 = -1, f0 = -1, b0 = -1;
-        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d0 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
-        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c0 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
-        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f0 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
-        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b0 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
-        uint32_t rec = nativeHandler(kPStoreCond) ? call<uint32_t>(kPStoreCond, h) : 0;
-        if (nativeHandler(N::SET_VEHICLE_BODY_HEALTH)) call(N::SET_VEHICLE_BODY_HEALTH, h, 250.f);  // a hurt, whatever the scale: the reads before and after say what it was
-        float d1 = -1, c1 = -1, f1 = -1, b1 = -1;
-        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d1 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
-        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c1 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
-        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f1 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
-        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b1 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
-        bool ok = false;
-        if (rec && nativeHandler(kPRestoreCond)) ok = call<bool>(kPRestoreCond, h, (int)rec, 0);
-        float d2 = -1, c2 = -1, f2 = -1, b2 = -1;
-        if (nativeHandler(N::VI_GET_VEHICLE_DAMAGE)) d2 = call<float>(N::VI_GET_VEHICLE_DAMAGE, h);
-        if (nativeHandler(N::VI_GET_VEHICLE_CONDITION)) c2 = call<float>(N::VI_GET_VEHICLE_CONDITION, h, false);
-        if (nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL)) f2 = call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h);
-        if (nativeHandler(N::GET_VEHICLE_BODY_HEALTH)) b2 = call<float>(N::GET_VEHICLE_BODY_HEALTH, h);
-        if (rec && nativeHandler(kPRemoveStored)) call(kPRemoveStored, (int)rec);
-        logf("probehurt: world car %d (model %016llX): before damage %.3f cond %.3f deform %.3f body %.1f | hurt (body set 250): damage %.3f cond %.3f deform %.3f body %.1f | restored (record %u, restore said %d): damage %.3f cond %.3f deform %.3f body %.1f",
-             w, (unsigned long long)modelOf(v), d0, c0, f0, b0, d1, c1, f1, b1, rec, (int)ok, d2, c2, f2, b2);
+        // Find a part id the game knows (first word that answers by name, else by type), then hurt that part
+        // for real. build 111 (T4): two phases — the SET as-is on the active world car, and the SET with the
+        // car made solid (the build-110 finding: the part-damage SET is an event whose dispatch needs a body
+        // in the physics scene). Each reads the ratio, the damage points and the deformation level back after
+        // a frame's delay, so the log says plainly which phase moves them. The car is put back after each.
+        uint32_t partId = 0;
+        const char* word = nullptr;
+        if (nativeHandler(N::VI_GET_VEHICLE_PART_ID_FROM_NAME))
+            for (int wi = 0; wi < kPartWordCount && !partId; wi++) {
+                uint64_t one = 0;
+                if (call<bool>(N::VI_GET_VEHICLE_PART_ID_FROM_NAME, h, (int)joaat(kPartWords[wi]), (void*)&one) && (uint32_t)one) { partId = (uint32_t)one; word = kPartWords[wi]; }
+            }
+        if (!partId && nativeHandler(N::VI_GET_VEHICLE_PARTS_OF_TYPE))
+            for (int wi = 0; wi < kPartWordCount && !partId; wi++) {
+                alignas(16) uint64_t buf[8] = {};
+                if (call<bool>(N::VI_GET_VEHICLE_PARTS_OF_TYPE, h, joaat(kPartWords[wi]), (void*)buf) && (uint32_t)buf[0]) { partId = (uint32_t)buf[0]; word = kPartWords[wi]; }
+            }
+        auto ratio = [&] { return nativeHandler(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO) ? call<float>(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO, h, (int)partId) : -1.f; };
+        auto points = [&] { return nativeHandler(kPPartDmg) ? call<float>(kPPartDmg, h, (int)partId) : -1.f; };
+        auto deform = [&] { return nativeHandler(N::VI_GET_VEHICLE_DEFORMATION_LEVEL) ? call<float>(N::VI_GET_VEHICLE_DEFORMATION_LEVEL, h) : -1.f; };
+        auto setTo = [&](float r) { if (nativeHandler(N::VI_SET_VEHICLE_PART_DAMAGE)) call(N::VI_SET_VEHICLE_PART_DAMAGE, h, (int)partId, r, true, false, h, 0); };
+        bool complete = nativeHandler(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION) != nullptr;
+        auto solid = [&](bool on) { if (complete) call(N::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, h, on, true); call(N::SET_ENTITY_COLLISION, h, on, false, true); };
+        float r0 = ratio(), dm0 = points(), df0 = deform();
+        float r1 = -1, dm1 = -1, df1 = -1, r2 = -1, dm2 = -1, df2 = -1;
+        if (partId) {
+            setTo(0.5f); Sleep(200);  // phase 1: as-is on the active car; the damage may land only on the next frame
+            r1 = ratio(); dm1 = points(); df1 = deform();
+            setTo(0.f); Sleep(150);
+            solid(true); setTo(0.5f); Sleep(200);  // phase 2: solid, so the event has a body to act on
+            r2 = ratio(); dm2 = points(); df2 = deform();
+            setTo(0.f); Sleep(150); solid(false);
+        }
+        logf("probehurt: world car %d (model %016llX): part %s id %08X: before ratio %.3f dmg %.1f deform %.3f | as-is 0.5: ratio %.3f dmg %.1f deform %.3f | SOLID 0.5: ratio %.3f dmg %.1f deform %.3f (restored)",
+             w, (unsigned long long)modelOf(v), word ? word : "none", (unsigned)partId, r0, dm0, df0, r1, dm1, df1, r2, dm2, df2);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_probeFaults++;
         logf("probehurt: world car %d faulted (0x%08X); the rest of the run asks nothing of them", w, GetExceptionCode());
@@ -1561,7 +1754,7 @@ void reprobe() {  // the dev command "probe99": the probes run again over the ve
     if (!g_cfg.probeNatives || g_probeFaults > 8) return;
     int w = 0;
     for (uintptr_t v : live(Pool::Vehicle)) {  // the street's own cars: read-only and guarded as the rest; a car of the clip the tick probes itself
-        if (w >= 16 || g_probeFaults > 8) break;
+        if (w >= 64 || g_probeFaults > 8) break;  // build 106: the crashed car may sit beyond the first 16 world cars
         Ent h = handleIfAny(v);
         if (!h) continue;
         bool onStage = false;
@@ -1970,14 +2163,43 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         }
         bool carrying = tr.type == 1 && nowSec() - a.carrying < 0.5;  // somebody sits in it by the game's own seating
         float went = length(p - a.last);
+        // build 111 (T1): the transition-aware "down" of a person. A body falling into a ragdoll is tilted
+        // before it lies flat and moves fast while it falls; the old up.z<0.5 test missed those transition
+        // frames, which were smooth-placed and told a velocity the engine fought (the jerk at the
+        // animation→ragdoll transition the user names). Catch the tilt earlier (>45° off vertical), the
+        // ragdoll/dead state, and a fast move (>0.5 m this tick — a fall or a thrown body). Such a body is
+        // warped to its place and told no velocity, so the engine's character controller gets no foothold
+        // between ticks. The pose, the copies and the cloth feed are untouched (hair and cloth as before).
+        const StateKey* stNow = tr.stateAt(t);
+        float upZ = rotate(q, V3{0.f, 0.f, 1.f}).z;
+        bool downNow = a.pool == Pool::Ped && !tr.player && (upZ < 0.7f || (stNow && (stNow->state == kRagdoll || stNow->state == kDead)) || went > 0.5f);
         // A vehicle is placed both ways: the matrix setter sets its turn (the native below takes no turn), and the game's own
         // command sets its place, which carries what is seated in it along (the matrix setter left a seated body where it got in,
         // 11 and 29 m behind, 2026-12-23). The native goes every tick a vehicle moves, not only while somebody is seated: a
         // frozen car set only by the matrix setter slides, does not turn, and sinks into the textures (the user, 2026-12-27,
         // p.3.10). People keep the matrix setter alone, every tick as before.
+        // T1 root fix (31.12): held() runs once at spawn; the engine later re-enables
+        // ragdoll/collision/gravity for a stand-in (player-limb contact pushes the body,
+        // ragdoll start/end throws it). Re-assert every tick for lying/ragdoll bodies,
+        // staggered every 30 ticks for the rest, so no engine physics ever gets a foothold.
+        if (a.pool == Pool::Ped && !tr.player && !a.seated) {
+            if (downNow || g_tick % 30 == (size_t)(a.track % 30)) {
+                Ent h = handleOf(a.ptr);
+                if (h) {
+                    if (nativeHandler(N::CAN_RAGDOLL)) call(N::CAN_RAGDOLL, h, false);
+                    if (nativeHandler(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT, h, false);
+                    if (nativeHandler(N::SET_ENTITY_HAS_GRAVITY)) call(N::SET_ENTITY_HAS_GRAVITY, h, false);
+                    // build 110: do NOT re-toggle the complete-collision native every tick — it corrupts physics
+                }
+            }
+        }
         bool place = g_cfg.actorPlace && (tr.type != 1 || carrying || settle || g_cfg.actorWarp || went > 0.0005f);
         if (place) {
-            bool warp = settle || g_cfg.actorWarp || went > 5.f || a.justWarped;  // a warp out of a seat: the first tick on foot is put at once, not interpolated from the seat's place
+            // build 105/111: a lying body, one in a ragdoll, and one in the transition (tilted >45° or moving
+            // fast — a fall) is put at once, not interpolated: interpolation lagged the fall and the engine
+            // threw the body up between ticks (jsync 30.12: 53.811→53.862, 28.808→30.127 while the recording
+            // lay at 29.600). Warping made no difference to hair or cloth (notes.md, the afreeze/acollide/awarp tests).
+            bool warp = settle || g_cfg.actorWarp || went > 5.f || a.justWarped || downNow;
             a.justWarped = false;
             setTransform(a.ptr, p, q, warp);  // every tick, as before (aplace 0: not at all, the test of 2026-12-23)
             Ent vh = handleOf(a.ptr);
@@ -1993,9 +2215,29 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
         // the recording, then held 0.3 m above it for seconds). People get it too now, not only vehicles; the old actor_velocity
         // experiment of builds 90-97 is over and its key goes unread. A seated body goes with its car and is not told separately.
         if (a.lastAt > 0 && !a.seated && a.ptr != g_me) {  // the player too is not told: he is frozen and held by the recording, and his velocity was never the experiment's
-            float dt = (float)std::max(0.001, nowSec() - a.lastAt);
-            V3 v = timeScale < 0.01f ? V3{} : (p - a.last) * (1.f / dt);
-            if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
+            bool downv = a.pool == Pool::Ped ? downNow : upZ < 0.5f;  // build 111: a person in the transition gets no velocity either (it re-creates a physics body and pushes it); a flipped vehicle still none
+            if (!downv) {  // build 109: a down/ragdoll body gets no velocity — velocity re-creates a physics body and pushes it
+                float dt = (float)std::max(0.001, nowSec() - a.lastAt);
+                V3 v = timeScale < 0.01f ? V3{} : (p - a.last) * (1.f / dt);
+                if (finite3(v) && length(v) < 200.f) call(N::SET_ENTITY_VELOCITY, handleOf(a.ptr), v);
+            }
+        }
+        // T1 (build 109): the flag re-assertion from before `place` is not enough: `place`
+        // (setTransform) and `SET_ENTITY_VELOCITY` after it can put the body back into the
+        // physics scene — the engine re-enables ragdoll/collision/gravity in the same tick,
+        // and the velocity then pushes the body. Re-assert AGAIN after place + velocity,
+        // every tick for down/ragdoll bodies, staggered for the rest.
+        if (a.pool == Pool::Ped && !tr.player && !a.seated) {
+            const StateKey* st2 = tr.stateAt(t);
+            bool down2 = rotate(q, V3{0.f, 0.f, 1.f}).z < 0.5f || (st2 && (st2->state == kRagdoll || st2->state == kDead));
+            if (down2 || g_tick % 30 == (size_t)(a.track % 30)) {
+                Ent h2 = handleOf(a.ptr);
+                if (h2) {
+                    if (nativeHandler(N::CAN_RAGDOLL)) call(N::CAN_RAGDOLL, h2, false);
+                    if (nativeHandler(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT)) call(N::CAN_RAGDOLL_FROM_PLAYER_IMPACT, h2, false);
+                    if (nativeHandler(N::SET_ENTITY_HAS_GRAVITY)) call(N::SET_ENTITY_HAS_GRAVITY, h2, false);
+                }
+            }
         }
         if (tr.type == 1 && a.pool == Pool::Vehicle) {  // task 17: turn the component itself, not a bone the LOD may not evaluate
             if (a.travel.empty()) a.travel = wheels::travelOf(tr);
@@ -2064,6 +2306,8 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
                  (double)upPut.x, (double)upPut.y, (double)upPut.z);
         }
         if (look) catchLook(a, was, put, t);  // jcatch: after the sample: g_bones is the sample of the tick before now (setReplay swaps)
+        physLook(a, tr, t, p, q);  // build 111: jphys — the full physics state of the watched body
+        flagsLook(a, t);           // build 111: jflags — flag changes on every stand-in
         posed += nowSec() - t1;
     }
     if (!near_.empty()) {  // the animation of the eight nearest asked of the engine this tick, as FORCE_PED_AI_AND_ANIMATION_UPDATE asks it:
@@ -2072,6 +2316,7 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
     }
     catchSummary(t);
     collideSummary();
+    contactLook(t);  // build 111: jcontact — the player and the stand-ins near them
     g_tick++;
     double done = nowSec();
     g_spent[0] += placed;
@@ -2079,6 +2324,8 @@ void show(const std::shared_ptr<Clip>& c, float t, const CamPose& cam, float tim
     g_spent[2] += done - began - placed - posed;
     hideOthers();
     g_spent[3] += nowSec() - done;
+    photostudio::apply(*c, t, cam);  // build 111: the white pixel, light dimming, police lights (game-side; pose/cloth untouched)
+    photostudio::report();
 }
 
 // The game fades new entities in over game time: it runs normally until they are there (everything recorded is held anyway).
@@ -2121,6 +2368,10 @@ void logCars() {
     for (auto& a : g_actors) if (a.pool == Pool::Vehicle && a.ptr && a.here) { auto& t = g_clip->tracks[a.track]; say(a.spawned ? "new car" : "same car", a.track, a.ptr, &t.look, t.lightsAt(g_at)); logf("   %.0f m away, dressed %d after %d steps", a.far_, a.dressed, a.dressing); }
 }
 // what is in the world and not of the clip
+// build 111: the clip's vehicles on stage, for the photo-studio sirens (track index, entity). Under g_lock by the caller.
+void eachVehicle(const std::function<void(int, uintptr_t)>& f) {
+    for (auto& a : g_actors) if (a.pool == Pool::Vehicle && a.ptr && a.here && alive(a)) f(a.track, a.ptr);
+}
 // Are there two of a person? The user sees a body stand in the clip's pose while its cloth and hair play another animation,
 // "a friend who is a suit": that is what two bodies in one place look like, one of them not drawn. For each person on stage: every
 // other live body of the same model within 0.6 m, with what the game says of it (visible, alpha, frozen, the kind of population).
@@ -2222,7 +2473,7 @@ bool complete() {
         if (nowSec() - a.missing > (a.ptr ? 5 : noRoom ? 1 : 15)) { a.given = true; logf("%s %d stays %s at %.2f s: not waited for any longer", tr.type == 1 ? "vehicle" : tr.type == 2 ? "thing" : "person", a.track, why, g_at); continue; }
         all = false;
     }
-    return all;
+    return all && !objects::settling();  // build 111: the export waits for the placed objects too (25 s cap inside)
 }
 bool settled() {
     if (fadingIn()) return false;

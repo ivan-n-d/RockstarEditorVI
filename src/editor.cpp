@@ -2,6 +2,8 @@
 #include "studio.h"
 #include "lod.h"
 #include "face.h"
+#include "photostudio.h"
+#include "objects.h"
 #include "MinHook.h"
 #include <fstream>
 #include <sstream>
@@ -108,6 +110,7 @@ void tick(float dt) {
         s.cam = s.flying ? s.fly : evalCamera(e, *c, s.t, e.videoTime(s.t));
         if (!s.flying) s.fly = s.cam;
         scene::show(c, s.t, s.cam, s.playing ? e.speedAt(s.t) * s.scrub : g_cfg.pausedSpeed);  // paused: the world's time whole, for what the game simulates on the actors
+        objects::apply(e, *c, s.t, s.cam, objects::choosingNow());  // build 111: the placed objects of this clip
         sound(s.playing, &e, s.t);
         return;
     }
@@ -122,6 +125,7 @@ void tick(float dt) {
                 s.entry = i;
                 s.cam = evalCamera(e, *c, t, s.t);
                 scene::show(c, t, s.cam, s.playing ? e.speedAt(t) : g_cfg.pausedSpeed);
+                objects::apply(e, *c, t, s.cam, objects::choosingNow());  // build 111
                 sound(s.playing, &e, t);
                 return;
             }
@@ -169,6 +173,9 @@ static void command(const std::string& line) {
         if (scene::skeletonLook(track) < 0) logf("skel: no such body on stage");
     }
     else if (c == "jcatch") { double seconds = 60; i >> seconds; scene::catchArm(seconds > 0 && seconds < 600 ? seconds : 60); }
+    else if (c == "jphys") { double seconds = 10; int track = -1; i >> seconds >> track; scene::physArm(seconds > 0 && seconds < 120 ? seconds : 10, track); }  // build 111: T1 — full physics state of one body each tick
+    else if (c == "jflags") { double seconds = 15; i >> seconds; scene::flagsArm(seconds > 0 && seconds < 120 ? seconds : 15); }  // build 111: T1 — flag changes on every stand-in
+    else if (c == "jcontact") { double seconds = 15; i >> seconds; scene::contactArm(seconds > 0 && seconds < 120 ? seconds : 15); }  // build 111: T1 — player↔stand-in contacts
     else if (c == "atask") { int on = 0; i >> on; scene::holdOption(1, on); }
     else if (c == "ainv") { int on = 0; i >> on; scene::holdOption(2, on); }
     else if (c == "okeys") { int on = 0; i >> on; g_cfg.outfitKeys = on != 0; logf("a stand-in of a clip of another session dressed by the keys of the recording's pieces: %d", on != 0); }
@@ -324,6 +331,15 @@ static void command(const std::string& line) {
     else if (c == "vis") { int on = 0; i >> on; g_cfg.keepVisible = on != 0; logf("the people recorded and on stage stamped \"seen this frame\": %d", on != 0); }
     else if (c == "pcopies") { int on = 0; i >> on; g_cfg.poseCopies = on != 0; logf("the recording's pose in the engine's copies of the body's bones: %d", on != 0); }
     else if (c == "vlod") { float x; if (i >> x) g_cfg.vehicleLod = x; scene::relodVehicles(); }  // bare "vlod": the value it has, told again and put on the vehicles on stage now (a bare vlod used to set 0 — T3, 29.12)
+    else if (c == "dim") {  // build 111 (Photo Studio): dim the world's, street's and vehicles' lights — "dim 0 0 0" pitch black but your own; bare, the values now
+        float w = g_cfg.lightWorld, s = g_cfg.lightStreets, v = g_cfg.lightVehicles;
+        if (i >> w) { i >> s; i >> v; g_cfg.lightWorld = w; g_cfg.lightStreets = s; g_cfg.lightVehicles = v; photostudio::setDim(w, s, v); }
+        logf("the lights dimmed: world %.2f, streets %.2f, vehicles %.2f (1: as the game has them)", g_cfg.lightWorld, g_cfg.lightStreets, g_cfg.lightVehicles);
+    }
+    else if (c == "police") {  // build 111: police/ambulance/fire flashing lights — 0 auto (those that drive), 1 all, 2 none
+        int m = g_cfg.policeLights; i >> m; g_cfg.policeLights = std::clamp(m, 0, 2); photostudio::setPolice(g_cfg.policeLights);
+        logf("police lights: %s (0 auto, 1 all, 2 none)", g_cfg.policeLights == 0 ? "auto" : g_cfg.policeLights == 1 ? "all" : "none");
+    }
     else if (c == "probe99") {
         int on;
         if (i >> on) { g_cfg.probeNatives = on != 0; logf("the vehicle-damage natives probes %s (build 99's diagnostics over the natives ViceHook's dictionary found)", on ? "on" : "off"); }
@@ -565,6 +581,10 @@ static DWORD WINAPI startThread(void*) {
     if (game::known && g_cfg.actorClothFeed) face::install();  // the cloth job hooked from the start when the config asks for it (acloth), faces or no faces
     if (game::known) fx::install();
     if (game::known) ptx::install();
+    if (game::known) photostudio::install();  // build 111: the white pixel, board guard, light dimming, police lights (game-side)
+    photostudio::setDim(g_cfg.lightWorld, g_cfg.lightStreets, g_cfg.lightVehicles);
+    photostudio::setPolice(g_cfg.policeLights);
+    if (game::known) { objects::makeRoom(); objects::install(); }  // build 111: Objects — pool headroom (best before the game builds its pools) + site checks
     void* const hooks[kTickersN] = {(void*)&hkTicker<0>, (void*)&hkTicker<1>, (void*)&hkTicker<2>, (void*)&hkTicker<3>, (void*)&hkTicker<4>, (void*)&hkTicker<5>, (void*)&hkTicker<6>, (void*)&hkTicker<7>};
     for (int i = 0; i < kTickersN; i++) {
         void* h = game::nativeHandler(kTickers[i]);

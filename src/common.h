@@ -48,8 +48,8 @@ V3 eulerFromQuat(Quat q);
 constexpr float kPi = 3.14159265358979f;
 uint32_t joaat(const char* s);  // the game's name hash, as every native that takes a name by hash wants it (task 7, build 104)
 extern const char* const kPartWords[];  // candidate names and types of a vehicle's parts: the game knows its parts under names (VI_GET_VEHICLE_PART_ID_FROM_NAME, VI_GET_VEHICLE_PARTS_OF_TYPE), so these words are asked of both until the game has said which it knows; the probe's lines say what answered, and the list grows from there
-constexpr int kPartWordCount = 22;
-constexpr const char* kBuild = "1.0 + diagnostics 104";  // said in the log at start, to tell the builds apart
+constexpr int kPartWordCount = 39;
+constexpr const char* kBuild = "1.0 + diagnostics 111";  // said in the log at start, to tell the builds apart
 
 void logf(const char* fmt, ...);
 std::filesystem::path dataDir();  // <mods>\RockstarEditor
@@ -76,14 +76,14 @@ struct Config {
     int consolePort = 47213;
     bool diagnostics = true;   // the log tells what was recorded, played and left out
     bool parkedThrottle = true;  // a vehicle that stands still is asked for its pose twice a second only (off: at the pose rate, for doors)
-    bool doors = false;          // vehicles' doors are recorded and opened again on playback (see the dev command "doors" first)
+    bool doors = true;           // build 111 (T2): vehicles' doors are recorded and opened again on playback by default — Vice Editor's every-frame doorControl recipe (the change-gate of 106–110 let the game shut the door between samples). Off: "doors 0"
     bool recordWheels = true;    // record each wheel and the steering input (task 17)
     bool spinWheels = true;      // turn the wheel component on playback instead of waiting for the vehicle pose job
     bool wheelDust = true;       // dust, dirt, sand, grass and spray from the recorded wheel slip (a cosmetic addition to wheels)
     bool recordDamage = true;    // vehicles' condition — windows, tyres, broken doors, siren, dirt — read while recording (task 7)
     bool playDamage = true;      // the recorded condition is put on the stand-in cars on playback (task 7)
     bool playParts = false;      // build 104: and the hurt parts by their ids, through VI_SET_VEHICLE_PART_DAMAGE — off until "probehurt" has said in game that the call takes its last two unnamed arguments (ViceHook's dictionary leaves them unnamed); the whole body/engine health goes with playDamage
-    bool weapons = false;        // what people hold is recorded and put into their stand-ins' hands on playback (experimental)
+    bool weapons = true;         // build 111: what people hold is recorded and put into their stand-ins' hands on playback (the player only switches to what they already own — inventory untouched). Off: "weapons 0"
     bool garmentBind = true;     // on playback a bone the recording has no counterpart for is posed as the model rests, not by the game's own animation (which stretches clothes and hair)
     bool frozenWorld = false;    // an experiment: while a clip plays the world creeps (its time at a thousandth), as in the idle editor; the actors are placed and posed by the recording anyway
     bool actorFreeze = false;     // build 97: the stand-ins are NOT frozen any more — Vice Editor's and Redemption Editor's model (an active body without gravity, collision, tasks, events and ragdoll, placed every tick by the recording). The freeze was what the engine fought: it held a frozen lying body upright and lifted its root (jsync build 89: +0.6 m, 0.29 m tick to tick; the user's video of 30.12: a lying body thrown ~1 m into the air for one frame). On: the old frozen hold (A/B)
@@ -125,6 +125,8 @@ struct Config {
     bool keepDefault = false;        // a bone the animation of the recording left alone is left to the engine on playback too (about 200 of a body's 870 bones: what the simulation drives); 0: its channel is made "unset" as it was in the recording
     bool liveTime = true;          // the world's time goes on while the editor is open, on pause too: the living world is kept out by the sweep instead (as Redemption Editor keeps it: removed, new spawns denied). 0: time creeps at a thousandth, and hair and cloth, which are worked out from the game's time, stay where they were while the bodies go by the recording (seen in game, 2026-12-23)
     float vehicleLod = 0;          // an experiment: SET_VEHICLE_LOD_MULTIPLIER on the clip's vehicles (their people in the seats drawn from farther?); 0: the game's own
+    float lightWorld = 1, lightStreets = 1, lightVehicles = 1;  // build 111 (Photo Studio): dim the world's, the street's and the vehicles' lights (0 black .. 1 as the game has them); dev "dim w s v"
+    int policeLights = 0;          // build 111: the flashing lights of police/ambulance/fire engines — 0 auto (those that drive in the clip), 1 all, 2 none; dev "police 0|1|2"
     bool clearWorld = true;       // build 98: back on by the user's word — the street's own life IS deleted while a clip is on stage (reliable: nothing of the world is left to flicker through). The flicker it used to come with (a deleted car respawned by the population, shown until the next sweep) is closed two ways: the densities are 0 every frame while a clip is on stage (nospawn), so nothing respawns into the picture, and what hideOthers() keeps holds it with alpha 0, which the game's showing again does not reset. Off: only the hiding (A/B)
     bool nativeSeat = true;        // a person the recording has in a vehicle is put into that seat of the clip's vehicle, and the game animates it there (hair and cloth with it)
     bool adoptPeople = true;      // a person recorded that is still there, alive and as it was, plays itself; off: one is made for it, dressed as it was

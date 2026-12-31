@@ -2,6 +2,8 @@
 // black text, the world full screen behind the clip editor, the timeline along the bottom, key hints bottom right.
 // Everything is laid out on a 1080-line picture and scaled to the game's.
 #include "studio.h"
+#include "photostudio.h"
+#include "objects.h"
 #include <shellapi.h>
 #include <thread>
 #include "imgui.h"
@@ -312,7 +314,10 @@ static void go(Screen n) {
     s.scrub = 1;
 }
 static void saveNow() {
-    if (saveProject(s.project)) { s.dirty = false; s.projectsStale = true; notify("Project saved"); }
+    if (saveProject(s.project)) {
+        s.dirty = false; s.projectsStale = true; notify("Project saved");
+        Lock l(g_lock); objects::syncSetups(); objects::saveSetups();  // build 111: the .studio sidecar (lights/objects/picture) beside the .rproj
+    }
     else notify("The project could not be saved");
 }
 static void addClip(const ClipInfo& c, int at) {
@@ -330,6 +335,7 @@ static void newProject() {
     s.project.name = "Project " + std::to_string(s.projects.size() + 1);
     s.entry = 0;
     s.dirty = false;
+    objects::dropSetups();  // build 111: forget the loaded studio setups of the project left
     go(kProject);
 }
 static void leaveProject(std::function<void()> then) {
@@ -644,6 +650,21 @@ static void timeline(Entry& e, const Clip& c, bool act) {
 }
 
 static bool g_hideUi;
+static bool g_objectsOpen;  // build 111: the Objects page is shown in the clip editor
+// build 111: wrap our Menu in the objects::Rows bridge (Menu is local to this file). Menu::Hit None/Enter/Left/Right
+// = 0..3 match objects::RowHit. onScreen: the next row (index i) will be drawn; skip: count a row not drawn.
+struct ObjRows : objects::Rows {
+    Menu& m;
+    explicit ObjRows(Menu& m) : m(m) {}
+    int row(const std::string& l, const std::string& v, bool adj, const char* tip, uint32_t icon, bool en) override { return (int)m.row(l, v, adj, tip, icon, en); }
+    bool number(const char* l, float& v, float s, float lo, float hi, const char* f, const char* tip) override { return m.number(l, v, s, lo, hi, f, tip); }
+    bool choice(const char* l, int& v, int n, const char* const* names, const char* tip) override { return m.choice(l, v, n, names, tip); }
+    bool toggle(const char* l, bool& v, const char* tip) override { return m.toggle(l, v, tip); }
+    bool selected() const override { return m.selected(); }
+    bool onScreen() const override { return m.i >= m.m.top && m.i < m.m.top + m.shown; }
+    void skip() override { m.i++; }
+    void askText(const std::string& t, const std::string& n, std::function<void(const std::string&)> d) override { ed::askText(t, n, d); }
+};
 static void editScreen() {
     auto& es = s.project.entries;
     if (s.entry < 0 || s.entry >= (int)es.size()) { go(kProject); return; }
@@ -700,7 +721,17 @@ static void editScreen() {
 
     float mx = 48, mw = 440;
     logo(mx, 48, mw);
-    if (s.marker >= 0) {
+    if (g_objectsOpen) {  // build 111: the Objects page (place/edit game objects in this clip)
+        box(mx, 112, mw, 34, kPanel);
+        text(mx + 14, 115, "Objects", kWhite, 1, 0, mw - 28);
+        Menu n(objects::menuId(), mx, 148, mw, 17, act);
+        ObjRows rows(n);
+        objects::drawPage(rows, c, e, s.t, s.cam);
+        bool back = n.row("Done", "", false, "Back to the clip.") == Menu::Enter;
+        about(n.help, mx, n.end(), mw);
+        if (back || esc) g_objectsOpen = false;
+        hints({{"Enter", "Place / edit"}, {"\xE2\x86\x90 \xE2\x86\x92", "Change"}, {"Esc", "Back"}});
+    } else if (s.marker >= 0) {
         Marker& m = e.marks[s.marker];
         box(mx, 112, mw, 34, kPanel);
         text(mx + 14, 115, "Marker " + std::to_string(s.marker + 1) + " / " + std::to_string(e.marks.size()), kWhite);
@@ -754,6 +785,7 @@ static void editScreen() {
         float sp = s.scrub * 100;
         if (n.number("Preview Speed", sp, 25, 25, 200, "%.0f%%", "Only while you edit.")) s.scrub = sp / 100;
         if (n.row("Use My Car's Look", "", false, "Puts paint and parts of the car you are in, or next to, onto the same model in this clip.") == Menu::Enter) copyLook(cp);
+        if (n.row("Objects", "", false, "Place the game's objects in this clip: move, turn, resize, fade, attach to people or vehicles (build 111).", kBlue) == Menu::Enter) g_objectsOpen = true;
         if (n.row("Save Project", "", false, "", s.dirty ? kRed : kGreen) == Menu::Enter) saveNow();
         bool back = n.row("Done", "", false, "Back to the project.") == Menu::Enter;
         if (ch) s.dirty = true;
@@ -809,7 +841,7 @@ static void exportScreen() {
         m.choice("Rate Control", x.rateMode, 3, modes, "");
         if (x.rateMode == 2) m.number("Quality", x.quality, 1, 0, 51, "", "Lower is better. 18 is hard to tell from the original.");
         else m.number("Bitrate", x.bitrate, 5, 5, 800, " Mbit/s", "Higher is better and larger.");
-        m.choice("Encoder Preset", x.preset, 3, kPresets, "Best takes the most time.");
+        m.choice("Encoder Preset", x.preset, 3, exporter::kPresets, "Best takes the most time.");
     }
     static const int smp[] = {1, 2, 4, 8, 12, 16, 24, 32, 64};
     h = m.row("Motion Blur Samples", x.samples == 1 ? "Off" : std::to_string(x.samples), true, "Pictures blended into each video frame. More is smoother, and takes that many times longer.");
@@ -936,6 +968,15 @@ static void settingsScreen() {
     m.toggle("Record Vehicle Damage", g_cfg.recordDamage, "Windows, tyres, broken doors, siren and dirt of every vehicle, read as Vice Editor reads them; clip format version 16.");
     m.toggle("Show Vehicle Damage on Playback", g_cfg.playDamage, "Burst the recorded tyres, tear off the recorded doors, break the recorded windows and put the recorded dirt on the stand-in cars.");
     m.number("Vehicle LOD Multiplier", g_cfg.vehicleLod, 0.5f, 0.f, 4.f, "%.1f", "The engine's detail multiplier of the clip's vehicles (SET_VEHICLE_LOD_MULTIPLIER); 0 leaves them to the game. It goes on the vehicles from then on; the dev command vlod puts it on those already on stage.");
+    m.toggle("Record Doors", g_cfg.doors, "Record each vehicle's doors and open them again on playback (build 111, T2 — Vice Editor's every-frame door control).");
+    m.toggle("Record Weapons", g_cfg.weapons, "Record what people hold and put it into their stand-ins' hands on playback; the player only switches to what they already own (build 111).");
+    static const char* const kPolice[] = {"Auto", "On", "Off"};
+    m.choice("Police Lights", g_cfg.policeLights, 3, kPolice, "The flashing lights of police, ambulances and fire engines (build 111). Auto: those that drive in the clip. The sound stays off.");
+    m.number("World Light", g_cfg.lightWorld, 0.05f, 0.f, 1.f, "%.2f", "Dim the world's lights — sky, sun, buildings, signs and glow (build 111, Photo Studio). 0: pitch black but your own lights.");
+    m.number("Street Lights", g_cfg.lightStreets, 0.05f, 0.f, 1.f, "%.2f", "Dim the lamp posts (build 111, Photo Studio).");
+    m.number("Vehicle Lights", g_cfg.lightVehicles, 0.05f, 0.f, 1.f, "%.2f", "Dim headlights and the rest of the vehicles' lights (build 111, Photo Studio).");
+    photostudio::setDim(g_cfg.lightWorld, g_cfg.lightStreets, g_cfg.lightVehicles);  // the settings reach the game-side hooks live
+    photostudio::setPolice(g_cfg.policeLights);
     m.number("Camera Speed", g_cfg.camSpeed, 0.5f, 0.5f, 60, "%.1f m/s", "The free camera. Shift is faster, Alt slower.");
     m.number("Mouse Sensitivity", g_cfg.camSens, 0.1f, 0.1f, 5, "%.1f", "");
     keyRow("Record Key", g_cfg.keyRecord);

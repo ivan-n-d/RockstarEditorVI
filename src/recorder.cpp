@@ -646,10 +646,10 @@ void tick() {
                 if (nativeHandler(N::GET_VEHICLE_ENGINE_HEALTH)) { float x = call<float>(N::GET_VEHICLE_ENGINE_HEALTH, h); if (std::isfinite(x)) engine = x; }
                 PartDmg pd[16];
                 uint32_t np = 0;
-                if (nativeHandler(N::VI_GET_VEHICLE_PART_RATIO))
+                if (nativeHandler(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO))
                     for (uint32_t id : partIdsOf(t.model, h)) {
                         if (np >= 16) break;
-                        float r = call<float>(N::VI_GET_VEHICLE_PART_RATIO, h, (int)id);
+                        float r = call<float>(N::VI_GET_VEHICLE_PART_DAMAGE_RATIO, h, (int)id);
                         if (std::isfinite(r) && r > 0.01f) pd[np++] = {id, r};
                     }
                 DamageKey k;

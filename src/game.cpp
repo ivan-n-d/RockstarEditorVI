@@ -266,9 +266,11 @@ int doors(uintptr_t veh, Door* out, int most, uintptr_t* records) {
         for (uint32_t i = 0; i < n && k < most; i++, d += 0xC0) {
             uint8_t* s = *(uint8_t**)(d + 8);
             if (!s) continue;
+            uint32_t id = *(uint32_t*)(d + 0x60);
+            if (id >= 8) continue;  // build 106: a record that is not one of the doors 0..7 is not written out
             float ratio = *(float*)(s + 8);
-            out[k] = {*(uint32_t*)(d + 0x60), std::isfinite(ratio) ? ratio : 0.f, s[0x18]};
-            k += out[k].id < 8;
+            out[k] = {id, std::isfinite(ratio) ? ratio : 0.f, s[0x18]};
+            k++;
         }
         return k;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }

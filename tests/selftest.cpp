@@ -151,7 +151,8 @@ int main() {
         auto& k = l->tracks[0];
         CHECK(k.look == t.look && k.lightsAt(0) == 1 && k.lightsAt(2.5f) == 3 && k.lightsAt(9) == 0);
         CHECK(k.door.size() == 5 && k.doorsAt(0.6f) && k.doorsAt(0.6f)->ratio[0] == 0.f && k.doorsAt(2.5f) && k.doorsAt(2.5f)->ratio[0] == 1.f && k.doorsAt(9.f) && k.doorsAt(9.f)->ratio[0] == 1.f);
-        CHECK(near_(k.doorEnd(1, 0), 1.f) && near_(k.doorEnd(2, 0), 1.f) && near_(k.doorEnd(0, 0), 0.f) && near_(k.doorEnd(4, 0), 1.f));  // from where it starts moving: where it stops
+        // doorEnd is the current recorded sample (the next-sample look-ahead of build 106 stalled the door)
+        CHECK(near_(k.doorEnd(0, 0), 0.f) && near_(k.doorEnd(1, 0), 0.3f) && near_(k.doorEnd(2, 0), 0.6f) && near_(k.doorEnd(4, 0), 1.f));
     }
     if (l && l->tracks.size() >= 2) {  // both layouts survive the file
         auto& p = l->tracks[1].pose;
@@ -562,7 +563,10 @@ int main() {
         CHECK(to[0] == 0 && to[1] == -1 && to[2] == -1 && to[3] == -1 && to[4] == -1);
     }
     // a door is asked of the game only when it moves
-    CHECK(doorAsk(0.f, 0.f, false) == kDoorNothing && doorAsk(0.3f, 0.f, false) == kDoorMove && doorAsk(0.49f, 0.3f, true) == kDoorNothing);
+    // re-ask when the target moved by > 0.001 (a 0.01 gate stalled the door: every following sample within
+    // 0.01 of the first target was never re-asked)
+    CHECK(doorAsk(0.f, 0.f, false) == kDoorNothing && doorAsk(0.3f, 0.f, false) == kDoorMove && doorAsk(0.49f, 0.3f, true) == kDoorMove && doorAsk(0.31f, 0.3f, true) == kDoorMove);
+    CHECK(doorAsk(0.3005f, 0.3f, true) == kDoorNothing);
     CHECK(doorAsk(0.6f, 0.3f, true) == kDoorMove && doorAsk(1.f, 0.6f, true) == kDoorMove && doorAsk(0.f, 1.f, true) == kDoorShut && doorAsk(0.f, 0.f, true) == kDoorNothing);
     CHECK(doorAsk(0.01f, 0.5f, true) == kDoorShut && doorAsk(0.9f, 0.3f, true) == kDoorMove);
 

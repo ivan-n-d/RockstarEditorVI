@@ -44,6 +44,9 @@ int syncStart(double seconds, int track);  // the dev command "jsync": the stand
 void collideArm(double seconds);           // the dev command "collide"
 int skeletonLook(int track);               // the dev command "skel"
 void catchArm(double seconds);  // the dev command "jcatch": the catcher of what the engine does to the bodies, on for that long  // the dev command "jjerk": the stand-in nearest the camera (or that track's) is looked at for that long
+void physArm(double seconds, int track);   // build 111 "jphys": one body's full physics state each tick (place/up/velocity/flags/root) — T1 research
+void flagsArm(double seconds);             // build 111 "jflags": every stand-in's frozen/ragdoll/dead changes — does the engine revert our flags
+void contactArm(double seconds);           // build 111 "jcontact": player↔stand-in contacts near the player — the second T1 symptom
 void rehold();      // how the actors are held (frozen, collision), as the settings say now, told to those on stage (dev)
 int brainsStopped();              // the dev command "brains"
 void holdOption(int what, int on);  // the dev commands arag (0), atask (1), ainv (2)
@@ -102,6 +105,7 @@ void postKey(int vk);
 }
 
 namespace scene { void newOwner(); uint32_t sweeps(); }
+namespace scene { void eachVehicle(const std::function<void(int track, uintptr_t ent)>& f); }  // build 111: the clip's vehicles on stage (track, entity), for the photo-studio sirens
 namespace scene { void reprobe(); void hurtProbe(); }  // build 99: the vehicle-damage probes run again over the vehicles on stage now (the dev command "probe99"); build 104: the condition A/B — store, hurt the body health, restore, read (the dev command "probehurt")  // sweeps: how often the street's own life was taken away since the start (the rate line: the longest tick with a sweep or without)
 
 // Explosions (fx.cpp): the engine's own "add an explosion" is hooked; while a recording runs each one that goes through it is taken,

@@ -111,6 +111,7 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     CLEAR_TASKS_NOW = 0x834CDF67555CB075, BLOCK_EVENTS = 0x9268240B607556B2,
     CAN_PLAY_AMBIENT_ANIMS = 0x66DA58F19C8C2ECB, CAN_PLAY_AMBIENT_BASE_ANIMS = 0xEADAB8BFF14FA7A2, PLAY_ENTITY_SCRIPTED_ANIM = 0xB818030E885E113A, STOP_ENTITY_ANIM = 0x79216EA6879A6E26, IS_PED_SHOOTING = 0x32F80E5ECB9E97D7,
     IS_PED_RUNNING_MELEE_TASK = 0x72CA8A3B6BECD283, IS_PED_IN_COMBAT = 0x9959D871B7A60E03, IS_PED_IN_WRITHE = 0xD91829BF21492ADE, CAN_RAGDOLL = 0xA95AB1D54ED7C88F, HAS_ENTITY_COLLIDED_WITH_ANYTHING = 0x38B06F0020E78AE1,
+    CAN_RAGDOLL_FROM_PLAYER_IMPACT = 0x16F545DA2066C11A,  // build 110: blocks player-limb ragdoll impulses on stand-ins (expert review)
     DISABLE_CONTROL = 0xF863094301664992, EVERYONE_IGNORE = 0x76DA47ADCB9CF589, POLICE_IGNORE = 0x3CDC5451252F7504,
     NO_ROAD_POPULATION = 0x577DA37A39233D5C, ROAD_POPULATION = 0x1ADD715E436F420B, VEHICLE_LOD = 0x615133F0A0A1D4E4,
     IS_IN_VEHICLE = 0xE2DA35F466854298, IS_SCREEN_FADED_OUT = 0x20D007B80AB8D37F,
@@ -130,6 +131,7 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     IS_FROZEN = 0xA848BFF0F7C2B682, GAME_PAUSED = 0xD74E21B50513F772,
     VEHICLE_DOOR_BROKEN = 0xFD52CBFD168644A9, SET_VEHICLE_DOOR_OPEN = 0x5B98DBEDAAF31C6D, VEHICLE_DOORS_SHUT = 0xA4EE0DA55B00329B,
     SET_VEHICLE_DOOR_CONTROL = 0x457EB1302A80EF14, SET_VEHICLE_DOOR_SHUT = 0xE02F15F695C3DB46,
+    GET_VEHICLE_DOOR_ANGLE_RATIO = 0x098A5D55219FEBD4,  // (vehicle, door) how far open it is 0..1, as Vice Editor's nat::doorAngle reads it back (build 111, T2)
     // a vehicle's condition (task 7): the set Vice Editor reads with (its nat.h, the same openrage natives); a window already not
     // intact when a car is first seen is missing or rolled down, not broken (an undamaged car read 0x3C there)
     WINDOW_INTACT = 0xC1FA4ED3F186EF59, SMASH_WINDOW = 0x6E20D1C36CF323AE, REMOVE_WINDOW = 0xEA0D220E8BA0EA5D,  // (vehicle, window 0..7)
@@ -138,11 +140,14 @@ constexpr uint64_t PLAYER_PED_ID = 0x6471F11FF69D8A77, GET_FRAME_COUNT = 0x030EF
     DIRT_GET = 0x08DEC77710F86AAA, DIRT_SET = 0x116EA2F58A73CB9F,  // (vehicle) its dirt level 0..1
     VEHICLE_FIXED = 0x562E51A9867EED7D,  // (vehicle): repaired whole — the way back is undone when the clip is sought back
     SIREN_ON = 0x2BD8340A7E0612F6, SET_SIREN = 0xBF8DB1700AE93DC1,
+    SIREN_SET_NAMED = 0x1B9107B9A2DDFF65,  // build 111: ViceHook's named SET_VEHICLE_SIREN (@0x4A94780); the add-on uses it. Our SET_SIREN above is on 0x4A94660 (unnamed) — semantics to verify in game
+    SIREN_MUTED = 0xA8F21F3C1960BF50, VEHICLE_NO_DRIVER = 0x4691430DE010F97C, VEHICLE_ENGINE = 0x3465D18749B305EB,  // build 111 (sirens): mute the sound, no driver, engine on/off
     // the vehicle's own damage state (task 7, build 104): the hashes ViceHook's dictionary verifies (data/natives-1794606036.json,
     // their RVAs in the damage component 0x2B78C.. and the vehicle component 0x4A8..)
     VI_GET_VEHICLE_DAMAGE = 0xC26C7E69CF94CBB1, VI_GET_VEHICLE_CONDITION = 0x1721E2C44D50D142,  // (vehicle[, false]) the whole damage and the condition, each 0..1
     VI_GET_VEHICLE_DEFORMATION_LEVEL = 0x67DBA2EBEC606795,  // (vehicle) the average of its dent records; read-only — no setter is known
-    VI_GET_VEHICLE_PART_RATIO = 0x5D3957FD8E8CFC2D,  // (vehicle, part id) its damage 0..1 — the one the recording keeps per part
+    VI_GET_VEHICLE_PART_DAMAGE_RATIO = 0x5D3957FD8E8CFC2D,  // (vehicle, part id) its damage 0..1 — the one the recording keeps per part
+    VI_GET_VEHICLE_PART_DAMAGE = 0x3AF90116C7183177,  // (vehicle, part id) the part's damage in points, not a share
     GET_VEHICLE_BODY_HEALTH = 0x81CC3E91BDEEC47A, GET_VEHICLE_ENGINE_HEALTH = 0xBC4DDF7E6F240053,  // (vehicle) what the setters below set; read as numbers and put back as numbers, whatever the scale is
     VI_GET_VEHICLE_PARTS_OF_TYPE = 0x6E0B2C1768B0DA7B, VI_GET_VEHICLE_PART_ID_FROM_NAME = 0x282FA1C2890CEA5F,  // (vehicle, name/type hash, out): a vehicle's parts are known by the game under names — what answers of kPartWords is kept and asked of again (session of 30.12: the indices 0..7 are not part ids, which is why every part probe answered nothing)
     VI_SET_VEHICLE_PART_DAMAGE = 0x7D6D6C67FD875D32,  // (vehicle, part id, amount, byMax, addSet, entity, int): the last two are unnamed in ViceHook's dictionary — put on playback only behind the parts flag, after "probehurt" has said in game that the call takes them
