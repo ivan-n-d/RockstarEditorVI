@@ -16,9 +16,13 @@ solid) с чтением ratio+deformation после задержки. **T1 (д
 **Photo Studio** (`src/photostudio.cpp/h`): white-пиксель (фикс тёмных фар), boards-guard, **World/Street/Vehicle
 dimming** (`dim w s v`), **police lights** (`police 0|1|2`) — чисто game-side, позу/ткань не трогают. **Weapons**
 включены по умолчанию (наш `keepHands` уже даёт реальное оружие в руку; игроку только то что owns). **Objects** —
-порт субагентом (каталог 4773, размещение до 100, крепление, sets) — в работе. ctest 2/2, selftest all passed.
-Подробности — `build-111.md`; игровой прогон — новый `actual_tests.md`. **Честно:** T1/T4 ждут игры (гарантии
-вслепую нет); Studio UI (lights/filters/lens) и weapons grip-learning (weapon-path, клип v18) — следующие шаги.
+порт субагентом + интеграция (каталог 4773, размещение до 100, крепление, sets, вкладка Objects в редакторе,
+sidecar `.studio`, export gate). Studio — не только фото-фильтры, а редактор сцены (Objects + свет). **Проверено:**
+cmake Release rc 0, ctest **3/3** (selftest, exportsim, objsetup). DLL `94f13157…` установлена (игра закрыта,
+110-я в `.bak-110`), коммит `ca81d64` запушен в fork/main. Подробности — `build-111.md`; игровой прогон — новый
+`actual_tests.md` (T1–T7). **Честно:** T1/T4 ждут игры (гарантии вслепую нет — для T1 новый набор инструментов
+`jphys`/`jflags`/`jcontact`, `research/t1-toolkit.md`); полный Studio UI (managed lights/filters/lens) и weapons
+grip-learning (weapon-path, клип v18) — следующие шаги.
 
 Обновлено: 2026-12-30. **Сборка 97 — смена подхода к дёрганью и изоляции** (по итогам сессии 30.12 и разбора
 видео `research/video-2026-12-30-jerk.md`): дублёры **unfrozen по умолчанию** (рецепт Vice Editor / Redemption:
